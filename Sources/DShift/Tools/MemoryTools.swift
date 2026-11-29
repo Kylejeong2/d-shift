@@ -72,6 +72,7 @@ struct MemoryWriteTool: Tool {
             handle.seekToEndOfFile()
             handle.write(Data(("\n" + content).utf8))
         }
+        Memory.invalidateCache()
         return ToolOutput(text: "Saved \(path).")
     }
 }

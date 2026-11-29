@@ -29,7 +29,9 @@ enum Keychain {
             kSecAttrAccount as String: account,
             kSecValueData as String: Data(value.utf8),
         ]
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        let saved = SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        Config.invalidateKeychainCache(for: account)
+        return saved
     }
 
     static func delete(_ account: String) {
@@ -39,6 +41,7 @@ enum Keychain {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
+        Config.invalidateKeychainCache(for: account)
     }
 }
 
