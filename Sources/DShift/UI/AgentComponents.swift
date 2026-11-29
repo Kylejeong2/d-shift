@@ -594,9 +594,7 @@ private struct DiagramImage: View {
                 Button("Save to Downloads") {
                     let url = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
                         .appendingPathComponent("diagram-\(Int(Date().timeIntervalSince1970)).jpg")
-                    if let tiff = image.tiffRepresentation,
-                        let jpeg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [:])
-                    {
+                    if let jpeg = ImageEncoding.jpeg(from: image) {
                         try? jpeg.write(to: url)
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     }

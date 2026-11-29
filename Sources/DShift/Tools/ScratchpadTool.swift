@@ -150,9 +150,8 @@ final class Scratchpad: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
 
     /// PNG of the pad's contents, for `--scratchpad-test`.
     func snapshot() async -> Data? {
-        guard let image = try? await webView.takeSnapshot(configuration: nil), let tiff = image.tiffRepresentation
-        else { return nil }
-        return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        guard let image = try? await webView.takeSnapshot(configuration: nil) else { return nil }
+        return ImageEncoding.png(from: image)
     }
 
     func read() async -> String {

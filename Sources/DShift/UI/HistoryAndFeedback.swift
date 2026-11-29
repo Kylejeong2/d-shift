@@ -217,14 +217,7 @@ enum Feedback {
         let stamp = ISO8601DateFormatter.string(
             from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
         let folder = dir.appendingPathComponent(stamp, isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-
-        if let screenshot,
-            let tiff = screenshot.tiffRepresentation,
-            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-        {
-            try? png.write(to: folder.appendingPathComponent("screen.png"))
-        }
+        let screenshotCGImage = screenshot?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 
         let transcript = chat.entries.suffix(transcriptTail).map { entry -> String in
             switch entry {
@@ -240,21 +233,30 @@ enum Feedback {
             ## Context
             - Focused app: \(chat.tracker.app?.localizedName ?? "none")
             - Chat: \(chat.title)
-            - Screenshot: \(screenshot == nil ? "none" : "screen.png")
+            - Screenshot: \(screenshotCGImage == nil ? "none" : "screen.png")
 
             ## Recent transcript
             \(transcript.isEmpty ? "(empty)" : transcript)
             """
-        try? markdown.write(to: folder.appendingPathComponent("note.md"), atomically: true, encoding: .utf8)
-
         let line = "- [ ] \(stamp): \(note.split(separator: "\n").first ?? "") (\(stamp)/note.md)\n"
         let inbox = dir.appendingPathComponent("INBOX.md")
-        if let handle = try? FileHandle(forWritingTo: inbox) {
-            defer { try? handle.close() }
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-        } else {
-            try? ("# Feedback inbox\n\n" + line).write(to: inbox, atomically: true, encoding: .utf8)
+
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+            if let screenshotCGImage, let png = ImageEncoding.png(from: screenshotCGImage) {
+                try? png.write(to: folder.appendingPathComponent("screen.png"))
+            }
+
+            try? markdown.write(to: folder.appendingPathComponent("note.md"), atomically: true, encoding: .utf8)
+
+            if let handle = try? FileHandle(forWritingTo: inbox) {
+                defer { try? handle.close() }
+                handle.seekToEndOfFile()
+                handle.write(Data(line.utf8))
+            } else {
+                try? ("# Feedback inbox\n\n" + line).write(to: inbox, atomically: true, encoding: .utf8)
+            }
         }
     }
 }

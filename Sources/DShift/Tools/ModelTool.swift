@@ -511,9 +511,7 @@ final class ModelWindow: NSObject {
 
     /// The rendered model on a dark backdrop, for the polish pass to look at.
     func snapshotJPEG() -> Data? {
-        let image = view.snapshot()
-        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
-        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+        ImageEncoding.jpeg(from: view.snapshot(), quality: 0.85)
     }
 
     func close() {
