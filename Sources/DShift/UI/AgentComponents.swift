@@ -404,6 +404,14 @@ struct TaskRow: View {
         }
     }
 
+    static func formatElapsed(from startedAt: Date, to endDate: Date) -> String {
+        String(format: "%.1fs", max(0, endDate.timeIntervalSince(startedAt)))
+    }
+
+    static func needsLiveTimer(startedAt: Date?, finishedAt: Date?) -> Bool {
+        startedAt != nil && finishedAt == nil
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             statusBadge
@@ -412,11 +420,12 @@ struct TaskRow: View {
                 .lineLimit(1)
             Spacer(minLength: 4)
             if let startedAt = entry.startedAt {
-                TimelineView(.periodic(from: .now, by: 0.1)) { timeline in
-                    Text(String(format: "%.1fs", (entry.finishedAt ?? timeline.date).timeIntervalSince(startedAt)))
-                        .scaledFont(11, design: .monospaced)
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
+                if let finishedAt = entry.finishedAt {
+                    elapsedLabel(Self.formatElapsed(from: startedAt, to: finishedAt))
+                } else {
+                    TimelineView(.periodic(from: .now, by: 0.1)) { timeline in
+                        elapsedLabel(Self.formatElapsed(from: startedAt, to: timeline.date))
+                    }
                 }
             }
             StatusPill(status: entry.status)
@@ -428,6 +437,13 @@ struct TaskRow: View {
         .padding(.horizontal, 10)
         .frame(height: 40)
         .contentShape(Rectangle())
+    }
+
+    private func elapsedLabel(_ text: String) -> some View {
+        Text(text)
+            .scaledFont(11, design: .monospaced)
+            .monospacedDigit()
+            .foregroundStyle(.tertiary)
     }
 
     private var statusBadge: some View {

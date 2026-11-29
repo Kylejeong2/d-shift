@@ -210,7 +210,7 @@ private struct AppContextHeader: View {
 
 private struct TranscriptView: View {
     @ObservedObject var model: ChatModel
-    @ObservedObject var scroll: ScrollSignal
+    let scroll: ScrollSignal
 
     /// True while the bottom of the transcript is in view. Auto-scroll only follows new output while pinned,
     /// so scrolling up to reread something isn't yanked back down.
@@ -220,7 +220,7 @@ private struct TranscriptView: View {
         GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         if model.entries.isEmpty {
                             EmptyState()
                                 .transition(.identity)
@@ -259,7 +259,11 @@ private struct TranscriptView: View {
                     isPinnedToBottom = bottom <= viewport.size.height + 40
                 }
                 .onAppear { scrollToBottom(proxy) }
-                .onChange(of: scroll.tick) { if isPinnedToBottom { scrollToBottom(proxy) } }
+                .background {
+                    ScrollFollower(scroll: scroll, isPinnedToBottom: isPinnedToBottom) {
+                        scrollToBottom(proxy)
+                    }
+                }
                 .onChange(of: model.isStreamingText) { if isPinnedToBottom { scrollToBottom(proxy) } }
                 .onChange(of: model.entries.count) {
                     // Sending a message always jumps to the bottom; model output only follows while pinned.
@@ -277,6 +281,19 @@ private struct TranscriptView: View {
 
     private let scrollSpace = "transcript"
     private let bottomID = "bottom"
+}
+
+private struct ScrollFollower: View {
+    @ObservedObject var scroll: ScrollSignal
+    let isPinnedToBottom: Bool
+    let onTick: () -> Void
+
+    var body: some View {
+        Color.clear
+            .onChange(of: scroll.tick) {
+                if isPinnedToBottom { onTick() }
+            }
+    }
 }
 
 private struct BottomOffsetKey: PreferenceKey {
@@ -457,12 +474,12 @@ private struct TextRow: View {
         case .assistant:
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 8) {
-                    let segments = MessageSegment.split(entry.text)
+                    let segments = entry.renderedSegments
                     ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                         let isLast = index == segments.count - 1
                         switch segment {
-                        case .prose(let text):
-                            (Text(Self.markdown(text))
+                        case .prose(_, let attributed):
+                            (Text(attributed)
                                 + Text(entry.isStreaming && isLast ? " ▍" : "").foregroundColor(.secondary))
                                 .scaledFont(13)
                                 .lineSpacing(2)
@@ -487,13 +504,6 @@ private struct TextRow: View {
     }
 
     private static let userBubble = Color(red: 0.0, green: 0.36, blue: 0.82).opacity(0.92)
-
-    private var rendered: AttributedString { Self.markdown(entry.text) }
-
-    private static func markdown(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-    }
 }
 
 private struct QueueView: View {
@@ -696,13 +706,16 @@ enum MessageSegment: Equatable {
                 let prose = part.trimmingCharacters(in: .newlines)
                 if !prose.isEmpty { segments.append(.prose(prose)) }
             } else {
-                // Drop the language tag on the opening fence line ("```swift").
-                var lines = part.components(separatedBy: "\n")
-                if let first = lines.first, !first.contains(" ") { lines.removeFirst() }
-                segments.append(.code(lines.joined(separator: "\n").trimmingCharacters(in: .newlines)))
+                segments.append(.code(extractCode(part)))
             }
         }
         return segments
+    }
+
+    static func extractCode(_ part: String) -> String {
+        var lines = part.components(separatedBy: "\n")
+        if let first = lines.first, !first.contains(" ") { lines.removeFirst() }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
     }
 }
 

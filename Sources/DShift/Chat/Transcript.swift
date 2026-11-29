@@ -72,6 +72,139 @@ enum TranscriptEntry: Identifiable {
     }
 }
 
+enum RenderedSegment: Equatable {
+    case prose(String, AttributedString)
+    case code(String)
+
+    static func parseMarkdown(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+
+    static func render(_ text: String) -> [RenderedSegment] {
+        MessageSegment.split(text).map { segment in
+            switch segment {
+            case .prose(let prose):
+                .prose(prose, parseMarkdown(prose))
+            case .code(let code):
+                .code(code)
+            }
+        }
+    }
+}
+
+struct MarkdownCache {
+    private var tail = ""
+    private var nextPartIndex = 0
+    private var committedSegments: [RenderedSegment] = []
+    private var trailingSegment: RenderedSegment?
+    private var committedProsePrefix = ""
+    private var committedProseAttributed = AttributedString()
+    private var usedParagraphCache = false
+
+    var segments: [RenderedSegment] {
+        if let trailingSegment {
+            committedSegments + [trailingSegment]
+        } else {
+            committedSegments
+        }
+    }
+
+    mutating func append(_ chunk: some StringProtocol) {
+        guard !chunk.isEmpty else { return }
+        let oldEndOffset = tail.utf8.count
+        tail.append(contentsOf: chunk)
+
+        var searchStart = tail.utf8.index(tail.utf8.startIndex, offsetBy: oldEndOffset)
+        for _ in 0..<2 where searchStart > tail.startIndex {
+            searchStart = tail.index(before: searchStart)
+        }
+
+        while let range = tail.range(of: "```", range: searchStart..<tail.endIndex) {
+            let completedPart = String(tail[..<range.lowerBound])
+            commitPart(completedPart)
+            tail.removeSubrange(..<range.upperBound)
+            searchStart = tail.startIndex
+        }
+
+        updateTrailingSegment()
+    }
+
+    mutating func finalize() {
+        guard usedParagraphCache, nextPartIndex.isMultiple(of: 2) else { return }
+        let prose = tail.trimmingCharacters(in: .newlines)
+        if !prose.isEmpty {
+            trailingSegment = .prose(prose, RenderedSegment.parseMarkdown(prose))
+        }
+        resetProseParagraphCache()
+    }
+
+    private mutating func commitPart(_ part: String) {
+        if nextPartIndex.isMultiple(of: 2) {
+            let prose = part.trimmingCharacters(in: .newlines)
+            if !prose.isEmpty {
+                if case .prose(let cachedProse, let cachedAttributed) = trailingSegment,
+                    cachedProse == prose, !usedParagraphCache
+                {
+                    committedSegments.append(.prose(prose, cachedAttributed))
+                } else {
+                    committedSegments.append(.prose(prose, RenderedSegment.parseMarkdown(prose)))
+                }
+            }
+        } else {
+            committedSegments.append(.code(MessageSegment.extractCode(part)))
+        }
+        nextPartIndex += 1
+        trailingSegment = nil
+        resetProseParagraphCache()
+    }
+
+    private mutating func updateTrailingSegment() {
+        if nextPartIndex.isMultiple(of: 2) {
+            let prose = tail.trimmingCharacters(in: .newlines)
+            if prose.isEmpty {
+                trailingSegment = nil
+            } else {
+                trailingSegment = .prose(prose, parseTrailingProse(prose))
+            }
+        } else {
+            trailingSegment = .code(MessageSegment.extractCode(tail))
+        }
+    }
+
+    private mutating func parseTrailingProse(_ prose: String) -> AttributedString {
+        if !committedProsePrefix.isEmpty, !prose.hasPrefix(committedProsePrefix) {
+            resetProseParagraphCache()
+        }
+
+        let startIndex = prose.utf8.index(prose.utf8.startIndex, offsetBy: committedProsePrefix.utf8.count)
+        var remaining = prose[startIndex...]
+
+        while let range = remaining.range(of: "\n\n"), range.upperBound < remaining.endIndex {
+            let paragraph = String(remaining[..<range.lowerBound])
+            committedProseAttributed.append(RenderedSegment.parseMarkdown(paragraph))
+            committedProseAttributed.append(AttributedString("\n\n"))
+            committedProsePrefix.append(contentsOf: remaining[..<range.upperBound])
+            usedParagraphCache = true
+            remaining = remaining[range.upperBound...]
+        }
+
+        if committedProsePrefix.isEmpty {
+            return RenderedSegment.parseMarkdown(prose)
+        }
+
+        var combined = committedProseAttributed
+        combined.append(RenderedSegment.parseMarkdown(String(remaining)))
+        return combined
+    }
+
+    private mutating func resetProseParagraphCache() {
+        committedProsePrefix = ""
+        committedProseAttributed = AttributedString()
+        usedParagraphCache = false
+    }
+}
+
 /// A message whose streamed text is revealed on a per-frame clock instead of in network-sized bursts.
 /// Each frame drains a fraction of the backlog, so output stays smooth and never lags far behind the network.
 @MainActor
@@ -85,9 +218,11 @@ final class TextEntry: ObservableObject, Identifiable {
     let role: Role
     let attachments: [Attachment]
     @Published private(set) var text: String
+    private(set) var renderedSegments: [RenderedSegment] = []
     /// True while streamed text is still being revealed, so the view can show a caret.
     @Published private(set) var isStreaming = false
 
+    private var markdownCache = MarkdownCache()
     private var pending = ""
     private var timer: Timer?
     private weak var scroll: ScrollSignal?
@@ -97,6 +232,11 @@ final class TextEntry: ObservableObject, Identifiable {
         self.attachments = attachments
         self.text = text
         self.scroll = scroll
+        if role == .assistant, !text.isEmpty {
+            markdownCache.append(text)
+            markdownCache.finalize()
+            renderedSegments = markdownCache.segments
+        }
     }
 
     func enqueue(_ chunk: String) {
@@ -111,8 +251,17 @@ final class TextEntry: ObservableObject, Identifiable {
     }
 
     func flush() {
-        text += pending
-        pending = ""
+        if !pending.isEmpty {
+            if role == .assistant {
+                markdownCache.append(pending)
+            }
+            text += pending
+            pending = ""
+        }
+        if role == .assistant {
+            markdownCache.finalize()
+            renderedSegments = markdownCache.segments
+        }
         isStreaming = false
         stopTimer()
     }
@@ -121,7 +270,12 @@ final class TextEntry: ObservableObject, Identifiable {
         guard !pending.isEmpty else { return stopTimer() }
         let step = max(1, pending.count / Self.framesToDrainBacklog)
         let cut = pending.index(pending.startIndex, offsetBy: step, limitedBy: pending.endIndex) ?? pending.endIndex
-        text += pending[..<cut]
+        let chunk = pending[..<cut]
+        if role == .assistant {
+            markdownCache.append(chunk)
+            renderedSegments = markdownCache.segments
+        }
+        text += chunk
         pending.removeSubrange(..<cut)
         scroll?.tick += 1
     }
