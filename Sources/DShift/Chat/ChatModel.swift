@@ -81,6 +81,7 @@ final class ChatModel: ObservableObject {
     private var toolCalls: [String: ToolCallEntry] = [:]
     private var callsThisTurn: [String: Int] = [:]
     private var pendingTakeover: QueuedMessage?
+    private var lastSentMemoryOverview: String?
 
     init(tracker: AppTracker, restoring saved: SavedChat? = nil) {
         self.tracker = tracker
@@ -228,6 +229,7 @@ final class ChatModel: ObservableObject {
 
     private func runTurn(question: String, attachments: [Attachment]) async {
         let checkpoint = apiMessages.count
+        let previousMemoryOverview = lastSentMemoryOverview
         callsThisTurn = [:]
         toolCalls = [:]
         let firstReplyIndex = entries.count
@@ -278,6 +280,7 @@ final class ChatModel: ObservableObject {
         } catch {
             // Roll back to before this turn so the transcript never holds a tool_use without its result.
             apiMessages.removeSubrange(checkpoint...)
+            lastSentMemoryOverview = previousMemoryOverview
             appendNote("**Error:** \(error.localizedDescription)")
         }
     }
@@ -525,15 +528,35 @@ final class ChatModel: ObservableObject {
 
     // MARK: - Context
 
+    static func formatUserContent(
+        question: String,
+        app: String,
+        windowTitle: String,
+        memoryOverview: String,
+        lastSentMemoryOverview: String?
+    ) -> String {
+        var parts = ["<context app=\"\(app)\" window=\"\(windowTitle)\" />"]
+        if memoryOverview != lastSentMemoryOverview {
+            parts.append("<memory>\n\(memoryOverview)\n</memory>")
+        }
+        parts.append(question)
+        return parts.joined(separator: "\n\n")
+    }
+
     /// Only names the app and window. The contents are read on demand with read_screen, like screenshots,
     /// so questions that don't need the screen don't pay for it.
     private func userContent(for question: String) -> String {
         let app = tracker.app?.localizedName ?? "none"
-        return [
-            "<context app=\"\(app)\" window=\"\(tracker.windowTitle)\" />",
-            "<memory>\n\(Memory.overview())\n</memory>",
-            question,
-        ].joined(separator: "\n\n")
+        let overview = Memory.overview()
+        let content = Self.formatUserContent(
+            question: question,
+            app: app,
+            windowTitle: tracker.windowTitle,
+            memoryOverview: overview,
+            lastSentMemoryOverview: lastSentMemoryOverview
+        )
+        lastSentMemoryOverview = overview
+        return content
     }
 
     private func appendNote(_ text: String) {
@@ -593,6 +616,7 @@ final class ChatModel: ObservableObject {
         entries = []
         attachments = []
         apiMessages = []
+        lastSentMemoryOverview = nil
         usage = ChatUsage()
         title = "New chat"
         ChatArchive.delete(id)

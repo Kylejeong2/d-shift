@@ -15,14 +15,46 @@ enum Storage {
 enum Memory {
     private static let maxListedFiles = 200
 
-    static func overview() -> String {
-        let profile =
-            (try? String(contentsOf: Storage.memoryDir.appendingPathComponent("me.md"), encoding: .utf8)) ?? ""
-        let files = markdownFiles()
+    private struct CacheEntry {
+        let dirStamp: FileStamp?
+        let profileStamp: FileStamp?
+        let overview: String
+    }
+
+    private static let cacheLock = NSLock()
+    private static var cache: [String: CacheEntry] = [:]
+
+    static func overview(in dir: URL = Storage.memoryDir) -> String {
+        let standardized = dir.standardizedFileURL
+        let key = standardized.path
+        let profileURL = standardized.appendingPathComponent("me.md")
+        let dirStamp = FileStamp.forPath(key)
+        let profileStamp = FileStamp.forPath(profileURL.path)
+
+        cacheLock.lock()
+        if let entry = cache[key], entry.dirStamp == dirStamp, entry.profileStamp == profileStamp {
+            cacheLock.unlock()
+            return entry.overview
+        }
+        cacheLock.unlock()
+
+        let profile = (try? String(contentsOf: profileURL, encoding: .utf8)) ?? ""
+        let files = markdownFiles(in: standardized)
         let listing =
             files.prefix(maxListedFiles).joined(separator: "\n")
             + (files.count > maxListedFiles ? "\n(\(files.count - maxListedFiles) more)" : "")
-        return "## me.md\n\(profile)\n\n## Files\n\(listing)"
+        let overview = "## me.md\n\(profile)\n\n## Files\n\(listing)"
+
+        cacheLock.lock()
+        cache[key] = CacheEntry(dirStamp: dirStamp, profileStamp: profileStamp, overview: overview)
+        cacheLock.unlock()
+        return overview
+    }
+
+    static func invalidateCache() {
+        cacheLock.lock()
+        cache.removeAll()
+        cacheLock.unlock()
     }
 
     fileprivate static func seedIfNeeded(_ dir: URL) {
@@ -39,9 +71,9 @@ enum Memory {
         }
     }
 
-    private static func markdownFiles() -> [String] {
-        let root = Storage.memoryDir.standardizedFileURL.path + "/"
-        guard let enumerator = FileManager.default.enumerator(at: Storage.memoryDir, includingPropertiesForKeys: nil)
+    private static func markdownFiles(in dir: URL) -> [String] {
+        let root = dir.standardizedFileURL.path + "/"
+        guard let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)
         else { return [] }
         return enumerator.compactMap { $0 as? URL }
             .filter { $0.pathExtension == "md" }
