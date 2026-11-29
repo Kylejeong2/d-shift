@@ -20,6 +20,38 @@ enum AXSnapshot {
     private static let structuralRoles: Set<String> = [
         "AXGroup", "AXUnknown", "AXSplitGroup", "AXScrollArea", "AXLayoutArea",
     ]
+    private static let baseAttributes: CFArray =
+        [
+            kAXRoleAttribute,
+            kAXTitleAttribute,
+            kAXValueAttribute,
+            kAXDescriptionAttribute,
+            kAXPlaceholderValueAttribute,
+            kAXChildrenAttribute,
+        ] as CFArray
+    private static let frameAttributes: CFArray =
+        [
+            kAXRoleAttribute,
+            kAXTitleAttribute,
+            kAXValueAttribute,
+            kAXDescriptionAttribute,
+            kAXPlaceholderValueAttribute,
+            kAXChildrenAttribute,
+            kAXPositionAttribute,
+            kAXSizeAttribute,
+        ] as CFArray
+    private static let geometryAttributes: CFArray =
+        [
+            kAXPositionAttribute,
+            kAXSizeAttribute,
+        ] as CFArray
+
+    struct NodeAttributes {
+        let role: String
+        let texts: [String]
+        let children: [AXUIElement]
+        let frame: CGRect?
+    }
 
     /// `includeFrames` appends each element's `[x,y wxh]` in global screen points, for drawing over it.
     static func capture(app: NSRunningApplication, includeFrames: Bool = false) -> ScreenContext {
@@ -55,39 +87,35 @@ enum AXSnapshot {
         var visited = 0
         var outputChars = 0
         var truncated = false
-        let deadline = Date().addingTimeInterval(timeBudget)
+        let deadline = ContinuousClock.now + .seconds(timeBudget)
 
         mutating func walk(_ node: AXUIElement, depth: Int) {
-            guard visited < maxNodesVisited, outputChars < maxOutputChars, depth < maxDepth, Date() < deadline else {
+            guard visited < maxNodesVisited, outputChars < maxOutputChars, depth < maxDepth,
+                ContinuousClock.now < deadline
+            else {
                 truncated = true
                 return
             }
             visited += 1
 
-            let role = string(node, kAXRoleAttribute) ?? "AXUnknown"
-            let texts = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
-                .compactMap { string(node, $0)?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
+            let attrs = nodeAttributes(node, includeFrames: includeFrames)
             let isFocused = focused.map { CFEqual($0, node) } ?? false
-            let isEmptyContainer = texts.isEmpty && structuralRoles.contains(role) && !isFocused
 
             var childDepth = depth
-            if !isEmptyContainer {
-                let label = Array(NSOrderedSet(array: texts)).compactMap { $0 as? String }
-                    .map { "\"\($0.prefix(maxValueChars).replacingOccurrences(of: "\n", with: " "))\"" }
-                    .joined(separator: " ")
-                let line =
-                    String(repeating: "  ", count: depth)
-                    + role.replacingOccurrences(of: "AX", with: "")
-                    + (label.isEmpty ? "" : " \(label)")
-                    + (includeFrames ? frameLabel(node) : "")
-                    + (isFocused ? "  <- FOCUSED" : "")
+            if let line = formatLine(
+                role: attrs.role,
+                texts: attrs.texts,
+                depth: depth,
+                frame: attrs.frame,
+                includeFrames: includeFrames,
+                isFocused: isFocused
+            ) {
                 lines.append(line)
                 outputChars += line.count
                 childDepth += 1
             }
 
-            for child in children(node) {
+            for child in attrs.children {
                 walk(child, depth: childDepth)
             }
         }
@@ -98,16 +126,96 @@ enum AXSnapshot {
         return AXUIElementCopyAttributeValue(node, attribute as CFString, &result) == .success ? result : nil
     }
 
+    private static func isAXError(_ value: AnyObject) -> Bool {
+        CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetType(value as! AXValue) == .axError
+    }
+
+    private static func nodeAttributes(_ node: AXUIElement, includeFrames: Bool) -> NodeAttributes {
+        let attributes = includeFrames ? frameAttributes : baseAttributes
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(node, attributes, [], &values) == .success,
+            let rawValues = values
+        else {
+            return NodeAttributes(role: "AXUnknown", texts: [], children: [], frame: nil)
+        }
+        return parseNodeAttributes(rawValues as [AnyObject], includeFrames: includeFrames)
+    }
+
+    static func parseNodeAttributes(_ values: [AnyObject], includeFrames: Bool) -> NodeAttributes {
+        func stringValue(at index: Int) -> String? {
+            guard index < values.count, !isAXError(values[index]) else { return nil }
+            return values[index] as? String
+        }
+
+        let role = stringValue(at: 0) ?? "AXUnknown"
+        var texts: [String] = []
+        texts.reserveCapacity(4)
+        for index in 1...4 {
+            if let raw = stringValue(at: index) {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    texts.append(trimmed)
+                }
+            }
+        }
+
+        let children: [AXUIElement] =
+            if values.count > 5, !isAXError(values[5]) {
+                values[5] as? [AXUIElement] ?? []
+            } else {
+                []
+            }
+
+        let frame: CGRect? =
+            if includeFrames, values.count > 7 {
+                parseFrame(position: values[6], size: values[7])
+            } else {
+                nil
+            }
+
+        return NodeAttributes(role: role, texts: texts, children: children, frame: frame)
+    }
+
+    static func deduplicateTexts(_ texts: [String]) -> [String] {
+        var unique: [String] = []
+        unique.reserveCapacity(texts.count)
+        for text in texts where !unique.contains(text) {
+            unique.append(text)
+        }
+        return unique
+    }
+
     /// Web views clamp scrolled-out elements to a 1pt sliver at the viewport edge, so those are marked offscreen.
-    private static func frameLabel(_ node: AXUIElement) -> String {
-        guard let frame = frame(node) else { return "" }
+    static func formatFrame(_ frame: CGRect?) -> String {
+        guard let frame else { return "" }
         if frame.width <= 1 || frame.height <= 1 { return " [offscreen]" }
         return " [\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))]"
     }
 
-    static func frame(_ node: AXUIElement) -> CGRect? {
-        guard let position = value(node, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
-            let size = value(node, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID()
+    static func formatLine(
+        role: String,
+        texts: [String],
+        depth: Int,
+        frame: CGRect? = nil,
+        includeFrames: Bool = false,
+        isFocused: Bool = false
+    ) -> String? {
+        let isEmptyContainer = texts.isEmpty && structuralRoles.contains(role) && !isFocused
+        if isEmptyContainer { return nil }
+
+        let label = deduplicateTexts(texts)
+            .map { "\"\($0.prefix(maxValueChars).replacingOccurrences(of: "\n", with: " "))\"" }
+            .joined(separator: " ")
+        return String(repeating: "  ", count: depth)
+            + role.replacingOccurrences(of: "AX", with: "")
+            + (label.isEmpty ? "" : " \(label)")
+            + (includeFrames ? formatFrame(frame) : "")
+            + (isFocused ? "  <- FOCUSED" : "")
+    }
+
+    static func parseFrame(position: AnyObject, size: AnyObject) -> CGRect? {
+        guard CFGetTypeID(position) == AXValueGetTypeID(),
+            CFGetTypeID(size) == AXValueGetTypeID()
         else { return nil }
         var origin = CGPoint.zero
         var extent = CGSize.zero
@@ -118,6 +226,16 @@ enum AXSnapshot {
         return CGRect(origin: origin, size: extent)
     }
 
+    static func frame(_ node: AXUIElement) -> CGRect? {
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(node, geometryAttributes, [], &values) == .success,
+            let rawValues = values
+        else { return nil }
+        let items = rawValues as [AnyObject]
+        guard items.count >= 2 else { return nil }
+        return parseFrame(position: items[0], size: items[1])
+    }
+
     static func string(_ node: AXUIElement, _ attribute: String) -> String? {
         value(node, attribute) as? String
     }
@@ -125,9 +243,5 @@ enum AXSnapshot {
     static func element(_ node: AXUIElement, _ attribute: String) -> AXUIElement? {
         guard let result = value(node, attribute), CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
         return (result as! AXUIElement)
-    }
-
-    private static func children(_ node: AXUIElement) -> [AXUIElement] {
-        value(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
     }
 }

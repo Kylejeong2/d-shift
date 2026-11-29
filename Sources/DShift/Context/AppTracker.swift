@@ -91,7 +91,7 @@ final class AppTracker: ObservableObject {
     }
 
     private func refreshTitle() {
-        let window = appElement.flatMap { AXSnapshot.element($0, kAXFocusedWindowAttribute) }
+        let window = observedWindow ?? appElement.flatMap { AXSnapshot.element($0, kAXFocusedWindowAttribute) }
         windowTitle = window.flatMap { AXSnapshot.string($0, kAXTitleAttribute) } ?? ""
     }
 }
