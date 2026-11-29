@@ -152,6 +152,7 @@ struct ModelTool: Tool {
             }
         }
         handle(pending)
+        window.finishFraming()
         return build
     }
 
@@ -277,18 +278,25 @@ final class ModelWindow: NSObject {
 
     private let window: ModelPanel
     private let view: ModelView
-    private let model = SCNNode()
+    let model = SCNNode()
     private let rotator = SCNNode()
     private let camera = SCNNode()
     private var labels: [SCNNode] = []
     /// Set when the polish pass starts: its first label line clears the old labels, so labels never pile up.
     var replacesLabels = false
+    private static let framingInterval: Duration = .milliseconds(50)
+
     private var groups: [String: SCNNode] = [:]
     private var materials: [String: JSON] = [:]
+    private var compiledMaterials: [String: SCNMaterial] = [:]
     private var parts: [String: SCNNode] = [:]
     /// The background polish pass; closing the window cancels it.
     var polish: Task<Void, Never>?
-    private var framedDistance: CGFloat = 14
+    private(set) var framedDistance: CGFloat = 14
+    private(set) var frameCount = 0
+    private var needsFraming = false
+    private var framingTask: Task<Void, Never>?
+    private var lastFramedAt: ContinuousClock.Instant?
 
     static func open() -> ModelWindow {
         let model = ModelWindow(cascade: openWindows.count)
@@ -297,7 +305,7 @@ final class ModelWindow: NSObject {
         return model
     }
 
-    private init(cascade: Int) {
+    init(cascade: Int = 0, present: Bool = true) {
         let visible = NSScreen.underMouse.visibleFrame
         // Big enough to read the labels: two thirds of the display's shorter side.
         let size = max(560, min(visible.width, visible.height) * 2 / 3)
@@ -364,7 +372,7 @@ final class ModelWindow: NSObject {
 
         view.addSubview(makeToolbar())
         window.contentView = view
-        window.orderFrontRegardless()
+        if present { window.orderFrontRegardless() }
     }
 
     /// Adds one streamed part. Returns false for lines that aren't a part (like the title) or don't parse.
@@ -376,12 +384,25 @@ final class ModelWindow: NSObject {
         }
         if line["shape"] == nil, line["label"] == nil {
             if let name = line["group"] as? String { declareGroup(name, line) }
-            if let name = line["mat"] as? String { materials[name] = line }
+            if let name = line["mat"] as? String {
+                materials[name] = line
+                compiledMaterials[name] = ModelPart.material(for: line)
+            }
             return false
         }
         // A named material supplies color and surface; anything on the line itself wins.
-        let part = (line["m"] as? String).flatMap { materials[$0] }?.merging(line) { _, own in own } ?? line
-        guard var node = ModelPart.node(from: part) else { return false }
+        let materialName = line["m"] as? String
+        let materialSpec = materialName.flatMap { materials[$0] }
+        let cachedMaterial: SCNMaterial?
+        let part: JSON
+        if let materialName, let compiled = compiledMaterials[materialName], !ModelPart.hasMaterialOverrides(line) {
+            cachedMaterial = compiled
+            part = line
+        } else {
+            cachedMaterial = nil
+            part = materialSpec?.merging(line) { _, own in own } ?? line
+        }
+        guard var node = ModelPart.node(from: part, material: cachedMaterial) else { return false }
         if let spec = part["repeat"] as? JSON { node = repeated(node, spec) }
         if part["label"] != nil {
             if replacesLabels {
@@ -410,8 +431,13 @@ final class ModelWindow: NSObject {
         } else {
             model.addChildNode(node)
         }
-        node.runAction(.fadeOpacity(to: CGFloat(part["opacity"] as? Double ?? 1), duration: 0.2))
-        if part["label"] == nil { frameModel() }
+        let targetOpacity = CGFloat(
+            (part["opacity"] as? NSNumber)?.doubleValue
+                ?? (materialSpec?["opacity"] as? NSNumber)?.doubleValue
+                ?? 1
+        )
+        node.runAction(.fadeOpacity(to: targetOpacity, duration: 0.2))
+        if part["label"] == nil { scheduleFraming() }
         return true
     }
 
@@ -492,6 +518,8 @@ final class ModelWindow: NSObject {
 
     func close() {
         polish?.cancel()
+        framingTask?.cancel()
+        framingTask = nil
         window.orderOut(nil)
         view.scene = nil
         Self.openWindows.removeAll { $0 === self }
@@ -527,8 +555,45 @@ final class ModelWindow: NSObject {
         labels.forEach { $0.isHidden = isHidden }
     }
 
+    private func scheduleFraming() {
+        needsFraming = true
+        guard framingTask == nil else { return }
+        let now = ContinuousClock.now
+        if let lastFramedAt, now - lastFramedAt < Self.framingInterval {
+            let remaining = Self.framingInterval - (now - lastFramedAt)
+            framingTask = Task { [weak self] in
+                try? await Task.sleep(for: remaining)
+                guard !Task.isCancelled else { return }
+                self?.flushFraming()
+            }
+        } else {
+            framingTask = Task { [weak self] in
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                self?.flushFraming()
+            }
+        }
+    }
+
+    private func flushFraming() {
+        framingTask = nil
+        guard needsFraming else { return }
+        frameModel()
+    }
+
+    /// Applies any pending framing update immediately, used when a streaming pass completes.
+    func finishFraming() {
+        framingTask?.cancel()
+        framingTask = nil
+        guard needsFraming else { return }
+        frameModel()
+    }
+
     /// Keeps the growing model centered and fully in view.
     private func frameModel() {
+        needsFraming = false
+        lastFramedAt = .now
+        frameCount += 1
         let (center, radius) = model.boundingSphere
         model.pivot = SCNMatrix4MakeTranslation(center.x, center.y, center.z)
         framedDistance = max(CGFloat(radius), 0.5) / sin(CGFloat(camera.camera?.fieldOfView ?? 35) * .pi / 360) * 1.1
@@ -650,11 +715,16 @@ private final class ModelView: SCNView {
 /// Turns one JSON line into a SceneKit node.
 @MainActor
 private enum ModelPart {
-    static func node(from part: JSON) -> SCNNode? {
+    static func hasMaterialOverrides(_ part: JSON) -> Bool {
+        part["color"] != nil || part["metalness"] != nil || part["roughness"] != nil
+            || part["emission"] != nil || part["opacity"] != nil
+    }
+
+    static func node(from part: JSON, material cachedMaterial: SCNMaterial? = nil) -> SCNNode? {
         if let text = part["label"] as? String, let position = vector(part["position"]) {
             return label(text, at: position)
         }
-        let material = material(for: part)
+        let material = cachedMaterial ?? material(for: part)
         switch part["shape"] as? String {
         case "sphere":
             guard let position = vector(part["position"]) else { return nil }
@@ -770,7 +840,7 @@ private enum ModelPart {
         return node
     }
 
-    private static func material(for part: JSON) -> SCNMaterial {
+    static func material(for part: JSON) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .physicallyBased
         material.diffuse.contents = color(part["color"]) ?? NSColor.systemOrange
@@ -844,22 +914,29 @@ private enum ModelPart {
 }
 
 /// Smooth surfaces SceneKit has no primitive for, built as triangle meshes with smooth normals.
-private enum Mesh {
+enum Mesh {
     /// A profile of (radius, height) points spun around the y axis: bodies, torsos, limbs, vases, domes, nose cones.
     static func lathe(_ profile: [CGPoint], segments: Int = 72) -> SCNGeometry {
         // Normals assume the profile runs upward.
         let profile = (profile.last?.y ?? 0) < (profile.first?.y ?? 0) ? profile.reversed() : profile
+        let vertexCount = profile.count * (segments + 1)
         var vertices: [SCNVector3] = []
+        vertices.reserveCapacity(vertexCount)
         var normals: [SCNVector3] = []
+        normals.reserveCapacity(vertexCount)
         for (index, point) in profile.enumerated() {
             let previous = profile[max(index - 1, 0)]
             let next = profile[min(index + 1, profile.count - 1)]
             let (dr, dy) = (next.x - previous.x, next.y - previous.y)
             let length = max(sqrt(dr * dr + dy * dy), 1e-6)
+            let nr = dy / length
+            let ny = -dr / length
             for step in 0...segments {
                 let angle = CGFloat(step) / CGFloat(segments) * 2 * .pi
-                vertices.append(SCNVector3(point.x * cos(angle), point.y, point.x * sin(angle)))
-                normals.append(SCNVector3(dy / length * cos(angle), -dr / length, dy / length * sin(angle)))
+                let cosAngle = cos(angle)
+                let sinAngle = sin(angle)
+                vertices.append(SCNVector3(point.x * cosAngle, point.y, point.x * sinAngle))
+                normals.append(SCNVector3(nr * cosAngle, ny, nr * sinAngle))
             }
         }
         return mesh(vertices: vertices, normals: normals, rings: profile.count, ringSize: segments + 1)
@@ -870,8 +947,11 @@ private enum Mesh {
         -> SCNGeometry
     {
         let control = points.map { SIMD3<Double>(Double($0.x), Double($0.y), Double($0.z)) }
+        let sampleCount = max((control.count - 1) * samplesPerSegment + 1, 0)
         var centers: [SIMD3<Double>] = []
+        centers.reserveCapacity(sampleCount)
         var sampleRadii: [Double] = []
+        sampleRadii.reserveCapacity(sampleCount)
         for index in 0..<(control.count - 1) {
             let p0 = control[max(index - 1, 0)]
             let p1 = control[index]
@@ -897,16 +977,20 @@ private enum Mesh {
         }
         if tangents.isEmpty { tangents = [SIMD3(0, 1, 0)] }
         var normal = simd_normalize(simd_cross(tangents[0], abs(tangents[0].y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)))
+        let vertexCount = centers.count * (sides + 1)
         var vertices: [SCNVector3] = []
+        vertices.reserveCapacity(vertexCount)
         var normals: [SCNVector3] = []
+        normals.reserveCapacity(vertexCount)
         for (index, center) in centers.enumerated() {
             let tangent = tangents[index]
             normal = simd_normalize(normal - tangent * simd_dot(normal, tangent))
             let binormal = simd_cross(normal, tangent)
+            let radius = sampleRadii[index]
             for step in 0...sides {
                 let angle = Double(step) / Double(sides) * 2 * .pi
                 let direction = normal * cos(angle) + binormal * sin(angle)
-                let point = center + direction * sampleRadii[index]
+                let point = center + direction * radius
                 vertices.append(SCNVector3(point.x, point.y, point.z))
                 normals.append(SCNVector3(direction.x, direction.y, direction.z))
             }
@@ -916,12 +1000,22 @@ private enum Mesh {
 
     /// Stitches consecutive rings of vertices into triangles.
     private static func mesh(vertices: [SCNVector3], normals: [SCNVector3], rings: Int, ringSize: Int) -> SCNGeometry {
+        let ringCount = max(rings - 1, 0)
+        let stepCount = max(ringSize - 1, 0)
         var indices: [UInt32] = []
-        for ring in 0..<UInt32(max(rings - 1, 0)) {
-            for step in 0..<UInt32(ringSize - 1) {
-                let a = ring * UInt32(ringSize) + step
-                let b = a + UInt32(ringSize)
-                indices += [a, b, a + 1, a + 1, b, b + 1]
+        indices.reserveCapacity(ringCount * stepCount * 6)
+        let stride = UInt32(ringSize)
+        for ring in 0..<UInt32(ringCount) {
+            let rowStart = ring * stride
+            for step in 0..<UInt32(stepCount) {
+                let a = rowStart + step
+                let b = a + stride
+                indices.append(a)
+                indices.append(b)
+                indices.append(a + 1)
+                indices.append(a + 1)
+                indices.append(b)
+                indices.append(b + 1)
             }
         }
         return SCNGeometry(
