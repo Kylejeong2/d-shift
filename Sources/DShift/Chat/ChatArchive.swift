@@ -30,35 +30,47 @@ struct SavedChat: Codable, Identifiable {
 enum ChatArchive {
     static let dir = Config.directory("chats", in: Storage.historyDir)
 
-    private static let encoder: JSONEncoder = {
+    private static let ioQueue = DispatchQueue(label: "dshift.chat-archive", qos: .utility)
+
+    private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
-    }()
+    }
 
-    private static let decoder: JSONDecoder = {
+    private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
-    }()
+    }
 
-    static func save(_ chat: SavedChat, apiMessages: [JSON], attachments: [Attachment]) {
-        let folder = dir.appendingPathComponent(chat.id.uuidString, isDirectory: true)
-        let fileManager = FileManager.default
-        try? fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        for attachment in attachments {
-            let file = folder.appendingPathComponent("\(attachment.id.uuidString).jpg")
-            if !fileManager.fileExists(atPath: file.path) { try? attachment.jpeg.write(to: file) }
+    static func save(_ chat: SavedChat, apiMessages: [JSON], attachments: [Attachment], in directory: URL = dir) {
+        let attachmentPayloads = attachments.map { ($0.id, $0.jpeg) }
+        let messages = apiMessages
+        ioQueue.async {
+            let folder = directory.appendingPathComponent(chat.id.uuidString, isDirectory: true)
+            let fileManager = FileManager.default
+            try? fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (attachmentID, jpeg) in attachmentPayloads {
+                let file = folder.appendingPathComponent("\(attachmentID.uuidString).jpg")
+                if !fileManager.fileExists(atPath: file.path) { try? jpeg.write(to: file) }
+            }
+            if let api = try? JSONSerialization.data(withJSONObject: messages) {
+                try? api.write(to: folder.appendingPathComponent("api.json"), options: .atomic)
+            }
+            try? makeEncoder().encode(chat).write(to: folder.appendingPathComponent("chat.json"), options: .atomic)
         }
-        if let api = try? JSONSerialization.data(withJSONObject: apiMessages) {
-            try? api.write(to: folder.appendingPathComponent("api.json"), options: .atomic)
-        }
-        try? encoder.encode(chat).write(to: folder.appendingPathComponent("chat.json"), options: .atomic)
+    }
+
+    static func flush() {
+        ioQueue.sync {}
     }
 
     /// Newest first. Skips folders that fail to decode rather than failing the whole list.
-    static func list() -> [SavedChat] {
-        let folders = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+    static func list(in directory: URL = dir) -> [SavedChat] {
+        let decoder = makeDecoder()
+        let folders =
+            (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return
             folders
             .compactMap { try? Data(contentsOf: $0.appendingPathComponent("chat.json")) }
@@ -66,19 +78,29 @@ enum ChatArchive {
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    static func apiMessages(for id: UUID) -> [JSON] {
-        let file = dir.appendingPathComponent(id.uuidString).appendingPathComponent("api.json")
+    static func listAsync(in directory: URL = dir) async -> [SavedChat] {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: list(in: directory))
+            }
+        }
+    }
+
+    static func apiMessages(for id: UUID, in directory: URL = dir) -> [JSON] {
+        let file = directory.appendingPathComponent(id.uuidString).appendingPathComponent("api.json")
         guard let data = try? Data(contentsOf: file) else { return [] }
         return (try? JSONSerialization.jsonObject(with: data)) as? [JSON] ?? []
     }
 
-    static func attachment(_ attachmentID: UUID, in chatID: UUID) -> Attachment? {
-        let file = dir.appendingPathComponent(chatID.uuidString).appendingPathComponent(
+    static func attachment(_ attachmentID: UUID, in chatID: UUID, directory: URL = dir) -> Attachment? {
+        let file = directory.appendingPathComponent(chatID.uuidString).appendingPathComponent(
             "\(attachmentID.uuidString).jpg")
         return (try? Data(contentsOf: file)).flatMap { Attachment(jpeg: $0, id: attachmentID) }
     }
 
-    static func delete(_ id: UUID) {
-        try? FileManager.default.removeItem(at: dir.appendingPathComponent(id.uuidString))
+    static func delete(_ id: UUID, in directory: URL = dir) {
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(id.uuidString))
+        }
     }
 }
