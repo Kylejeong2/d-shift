@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Don't leave a Codex computer-use run behind when D-Shift quits mid-task.
     func applicationWillTerminate(_ notification: Notification) {
+        ChatArchive.flush()
         CodexProcessTree.shutDownAll()
     }
 

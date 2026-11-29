@@ -19,7 +19,8 @@ private struct HistoryList: View {
     @ObservedObject var store: ChatStore
     let onOpen: () -> Void
 
-    @State private var chats = ChatArchive.list()
+    @State private var chats: [SavedChat] = []
+    @State private var isLoading = true
     @State private var query = ""
 
     var body: some View {
@@ -29,7 +30,11 @@ private struct HistoryList: View {
                 .scaledFont(13)
                 .padding(8)
                 .background(Theme.surfaceFill, in: Theme.innerShape)
-            if filtered.isEmpty {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if filtered.isEmpty {
                 Text(chats.isEmpty ? "No saved chats yet." : "No matches.")
                     .scaledFont(12)
                     .foregroundStyle(.secondary)
@@ -52,6 +57,10 @@ private struct HistoryList: View {
         }
         .padding(10)
         .frame(width: 320, height: 380, alignment: .top)
+        .task {
+            chats = await ChatArchive.listAsync()
+            isLoading = false
+        }
     }
 
     private var filtered: [SavedChat] {
