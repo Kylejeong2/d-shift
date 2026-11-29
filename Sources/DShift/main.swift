@@ -220,9 +220,7 @@ if let flag = CommandLine.arguments.firstIndex(of: "--chat-test"), CommandLine.a
             case .tool(let call):
                 print("[tool] \(call.name) \(call.status) input=\(call.inputSummary.prefix(400))")
                 print("       output=\(call.output.prefix(300))")
-                if let image = call.image, let tiff = image.tiffRepresentation,
-                    let jpeg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [:])
-                {
+                if let image = call.image, let jpeg = ImageEncoding.jpeg(from: image) {
                     imageCount += 1
                     let url = URL(fileURLWithPath: "/tmp/dshift-chat-test-\(imageCount).jpg")
                     try? jpeg.write(to: url)

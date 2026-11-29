@@ -88,9 +88,7 @@ final class DiagramRenderer: NSObject, WKNavigationDelegate {
         configuration.snapshotWidth = NSNumber(value: Double(rect.width * 2))  // Retina-sharp
         let image = try await webView.takeSnapshot(configuration: configuration)
         // JPEG because tool images are sent to Claude as image/jpeg. The diagram sits on an opaque dark card.
-        guard let tiff = image.tiffRepresentation,
-            let jpeg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
-        else {
+        guard let jpeg = ImageEncoding.jpeg(from: image, quality: 0.9) else {
             throw ToolError.failed("Couldn't encode the diagram.")
         }
         return jpeg
