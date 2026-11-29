@@ -48,18 +48,18 @@ struct OverlayTool: Tool {
         var screenContext = "Nothing on screen is relevant: center the drawing on the display."
         var jpeg: Data?
         if !isStandalone, let app = tracker.app {
-            let started = Date()
-            let context = await Task.detached { AXSnapshot.capture(app: app, includeFrames: true) }.value
-            let treeTime = Date().timeIntervalSince(started)
-            // Web and Electron apps leave a lot out of the tree, so Sol also sees the window. Without Screen Recording
-            // permission this comes back without an image and Sol works from the tree alone.
-            let screenshot = try? await ScreenshotTool(tracker: tracker).run(["scope": "window"])
+            let captured = await Self.captureContext(
+                captureTree: { await Task.detached { AXSnapshot.capture(app: app, includeFrames: true) }.value },
+                captureScreenshot: { try? await ScreenshotTool(tracker: tracker).run(["scope": "window"]) }
+            )
+            let context = captured.context
+            let screenshot = captured.screenshot
             let image = screenshot?.jpeg.flatMap { NSBitmapImageRep(data: $0) }
             Log.info(
                 "overlay",
                 String(
-                    format: "context: tree %.2fs, screenshot %.2fs", treeTime,
-                    Date().timeIntervalSince(started) - treeTime))
+                    format: "context: tree %.2fs, screenshot %.2fs, total %.2fs", captured.treeTime,
+                    captured.screenshotTime, captured.totalTime))
             windowFrame = context.windowFrame
             jpeg = image == nil ? nil : screenshot?.jpeg
             screenContext = """
@@ -117,8 +117,28 @@ struct OverlayTool: Tool {
         return ToolOutput(text: "Drawn on the user's screen. They can see it now; Esc clears it.")
     }
 
+    static func captureContext<Context, Screenshot>(
+        captureTree: @escaping () async -> Context,
+        captureScreenshot: @escaping () async -> Screenshot?
+    ) async -> (
+        context: Context, screenshot: Screenshot?, treeTime: TimeInterval, screenshotTime: TimeInterval,
+        totalTime: TimeInterval
+    ) {
+        let started = Date()
+        async let treeResult: (Context, TimeInterval) = {
+            let result = await captureTree()
+            return (result, Date().timeIntervalSince(started))
+        }()
+        async let screenshotResult: (Screenshot?, TimeInterval) = {
+            let result = await captureScreenshot()
+            return (result, Date().timeIntervalSince(started))
+        }()
+        let ((context, treeTime), (screenshot, screenshotTime)) = await (treeResult, screenshotResult)
+        return (context, screenshot, treeTime, screenshotTime, Date().timeIntervalSince(started))
+    }
+
     /// Tells Sol how screenshot pixels map to screen points.
-    private static func screenshotNote(image: NSBitmapImageRep?, window: CGRect?) -> String {
+    static func screenshotNote(image: NSBitmapImageRep?, window: CGRect?) -> String {
         guard let image, let window else { return "No screenshot available; work from the accessibility tree." }
         let scale = Double(image.pixelsWide) / window.width
         return """
@@ -181,7 +201,7 @@ final class OverlayController: NSObject, WKNavigationDelegate {
 
     // Only the CDN may serve scripts, and nothing may be fetched or framed, so screen text the model saw can't be
     // sent anywhere even if a page on screen tries to inject instructions.
-    private static let page = """
+    static let page = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; \
         style-src 'unsafe-inline'; img-src data: blob:; font-src data:">
@@ -210,9 +230,9 @@ final class OverlayController: NSObject, WKNavigationDelegate {
             if (isStart) moveStart = (card.style.translate || "0px 0px").split(" ").map(value => parseFloat(value) || 0);
             card.style.translate = `${moveStart[0] + dx}px ${moveStart[1] + dy}px`;
           };
-          // Where the overlay should catch the mouse, in window coordinates: [x, y, width, height, card index or -1].
-          // Controls come first so a button inside a card still gets its click. Everywhere else, clicks pass through.
-          setInterval(() => {
+          let lastHitAreasJSON = "";
+          let hitAreaTimer = null;
+          const reportHitAreas = () => {
             cards = [...new Set([...document.querySelectorAll("[data-draggable]"), ...standaloneCards()])];
             const area = (element, index) => {
               const rect = element.getBoundingClientRect();
@@ -222,8 +242,21 @@ final class OverlayController: NSObject, WKNavigationDelegate {
               ...[...document.querySelectorAll("canvas, [data-interactive], button, input, select, textarea")].map(element => area(element, -1)),
               ...cards.map(area),
             ].filter(([, , width, height]) => width > 0 && height > 0);
+            const serialized = JSON.stringify(areas);
+            if (serialized === lastHitAreasJSON) return;
+            lastHitAreasJSON = serialized;
             window.webkit.messageHandlers.hitAreas.postMessage(areas);
-          }, 200);
+          };
+          window.startHitAreaPolling = () => {
+            if (hitAreaTimer !== null) return;
+            reportHitAreas();
+            hitAreaTimer = setInterval(reportHitAreas, 200);
+          };
+          window.stopHitAreaPolling = () => {
+            if (hitAreaTimer === null) return;
+            clearInterval(hitAreaTimer);
+            hitAreaTimer = null;
+          };
           const stage = () => document.getElementById("stage");
           const unfence = html => html.replace(/^\\s*```(?:html)?\\s*/i, "").replace(/```\\s*$/, "");
           // The stage is shifted so the model can use global screen points on any display.
@@ -275,10 +308,12 @@ final class OverlayController: NSObject, WKNavigationDelegate {
           window.preview = html => {
             morph(stage(), parse(withoutOpenScript(unfence(html)).replace(/<[^>]*$/, "")));
             runNewScripts();
+            reportHitAreas();
           };
           window.commit = html => {
             morph(stage(), parse(unfence(html)));
             runNewScripts();
+            reportHitAreas();
           };
         </script>
         </head><body><div id="stage"></div><div id="runtime" hidden></div></body></html>
@@ -295,7 +330,7 @@ final class OverlayController: NSObject, WKNavigationDelegate {
     var lastPrompt = ""
     private var escapeMonitor: EventMonitor?
     private let hitAreas: HitAreaReceiver
-    private var mouseTimer: Timer?
+    private var mouseMonitor: EventMonitor?
     private var appSwitchObserver: NSObjectProtocol?
 
     override init() {
@@ -328,6 +363,8 @@ final class OverlayController: NSObject, WKNavigationDelegate {
         window.contentView = webView
         super.init()
         webView.navigationDelegate = self
+        hitAreas.onUpdate = { [weak self] in self?.routeMouse() }
+        overlayWebView.onDragEnd = { [weak self] in self?.routeMouse() }
     }
 
     /// The display holding most of the focused window, or the one under the mouse.
@@ -356,7 +393,7 @@ final class OverlayController: NSObject, WKNavigationDelegate {
         await reload()
         let origin = Self.globalFrame(of: screen).origin
         _ = try? await webView.callAsyncJavaScript(
-            "setOrigin(x, y); setStandalone(standalone)",
+            "setOrigin(x, y); setStandalone(standalone); startHitAreaPolling()",
             arguments: ["x": origin.x, "y": origin.y, "standalone": standalone], contentWorld: .page
         )
         if drawing == currentDrawing {
@@ -394,18 +431,19 @@ final class OverlayController: NSObject, WKNavigationDelegate {
         currentDrawing += 1
         window.orderOut(nil)
         stopDismissMonitors()
-        mouseTimer?.invalidate()
-        mouseTimer = nil
+        mouseMonitor = nil
         hitAreas.areas = []
         window.ignoresMouseEvents = true
-        // Reloading stops animation loops that would otherwise keep running in the hidden window.
-        webView.loadHTMLString(Self.page, baseURL: Self.baseURL)
+        webView.loadHTMLString("", baseURL: nil)
     }
 
     private func reload() async {
         webView.loadHTMLString(Self.page, baseURL: Self.baseURL)
         await withCheckedContinuation { loadWaiters.append($0) }
     }
+
+    var isMouseRoutingActive: Bool { mouseMonitor != nil }
+    var ignoresMouseEvents: Bool { window.ignoresMouseEvents }
 
     /// Interactive areas in global screen points (top-left origin), for `--overlay-test` to drag on.
     var interactiveAreas: [CGRect] {
@@ -416,13 +454,15 @@ final class OverlayController: NSObject, WKNavigationDelegate {
     /// The window can't be partly click-through, so it catches the mouse only while the cursor is over an interactive
     /// area, and keeps it for the rest of a drag that started there.
     private func startMouseRouting() {
-        guard mouseTimer == nil else { return }
-        mouseTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.routeMouse() }
+        guard mouseMonitor == nil else { return }
+        mouseMonitor = EventMonitor(matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]) { [weak self] _ in
+            self?.routeMouse()
         }
+        routeMouse()
     }
 
     private func routeMouse() {
+        guard mouseMonitor != nil else { return }
         if NSEvent.pressedMouseButtons != 0 && !window.ignoresMouseEvents { return }
         let mouse = NSEvent.mouseLocation
         let point = CGPoint(x: mouse.x - window.frame.minX, y: window.frame.maxY - mouse.y)
@@ -489,6 +529,7 @@ private struct HitArea {
 @MainActor
 private final class HitAreaReceiver: NSObject, WKScriptMessageHandler {
     var areas: [HitArea] = []
+    var onUpdate: (@MainActor () -> Void)?
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         MainActor.assumeIsolated {
@@ -499,6 +540,7 @@ private final class HitAreaReceiver: NSObject, WKScriptMessageHandler {
             }
             if areas.isEmpty != received.isEmpty { Log.info("overlay", "interactive areas: \(received.count)") }
             areas = Array(received)
+            onUpdate?()
         }
     }
 }
@@ -508,6 +550,7 @@ private final class HitAreaReceiver: NSObject, WKScriptMessageHandler {
 private final class OverlayWebView: WKWebView {
     var cardAt: (CGPoint) -> Int? = { _ in nil }
     var moveCard: (Int, CGFloat, CGFloat, Bool) -> Void = { _, _, _, _ in }
+    var onDragEnd: () -> Void = {}
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -519,7 +562,10 @@ private final class OverlayWebView: WKWebView {
         }
         moveCard(card, 0, 0, true)
         NSCursor.closedHand.push()
-        defer { NSCursor.pop() }
+        defer {
+            NSCursor.pop()
+            onDragEnd()
+        }
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             moveCard(card, next.locationInWindow.x - start.x, start.y - next.locationInWindow.y, false)
             if next.type == .leftMouseUp { break }
