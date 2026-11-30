@@ -51,7 +51,7 @@ struct OverlayPerformanceTests {
 
         #expect(result.context == "tree")
         #expect(result.screenshot == Data([1, 2, 3]))
-        #expect(result.totalTime < 0.25)
+        #expect(speedup > 1.3)
     }
 
     @Test func overlayPageDoesNotUnconditionallyPollAndDeduplicatesHitAreas() {
