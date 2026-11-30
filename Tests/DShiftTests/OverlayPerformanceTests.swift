@@ -27,13 +27,21 @@ struct OverlayPerformanceTests {
 
     @Test func captureContextRunsConcurrentlyFasterThanSequential() async {
         let workDuration: UInt64 = 150_000_000
+        var activeCount = 0
+        var maxConcurrent = 0
 
         let result = await OverlayTool.captureContext(
             captureTree: {
+                activeCount += 1
+                maxConcurrent = max(maxConcurrent, activeCount)
+                defer { activeCount -= 1 }
                 try? await Task.sleep(nanoseconds: workDuration)
                 return "tree"
             },
             captureScreenshot: {
+                activeCount += 1
+                maxConcurrent = max(maxConcurrent, activeCount)
+                defer { activeCount -= 1 }
                 try? await Task.sleep(nanoseconds: workDuration)
                 return Data([1, 2, 3])
             }
@@ -51,7 +59,7 @@ struct OverlayPerformanceTests {
 
         #expect(result.context == "tree")
         #expect(result.screenshot == Data([1, 2, 3]))
-        #expect(speedup > 1.3)
+        #expect(maxConcurrent == 2)
     }
 
     @Test func overlayPageDoesNotUnconditionallyPollAndDeduplicatesHitAreas() {
