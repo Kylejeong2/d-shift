@@ -150,8 +150,12 @@ enum MemoryPath {
 
 /// Claude's hosted web_fetch opens any link that already appeared in the conversation, tool results included. If a tool
 /// echoed back a link the model wrote, injected instructions could put private text in that link and have it fetched. So
-/// links in tool results are disarmed, and re-armed when the model saves the text to memory.
+/// links in tool results and in the memory overview are disarmed, and re-armed when the model saves the text to memory.
 enum FetchableLinks {
-    static func disarmed(in text: String) -> String { text.replacingOccurrences(of: "://", with: "[:]//") }
-    static func restored(in text: String) -> String { text.replacingOccurrences(of: "[:]//", with: "://") }
+    static func disarmed(in text: String) -> String {
+        text.replacingOccurrences(of: "://", with: "[:]//", options: .literal)
+    }
+    static func restored(in text: String) -> String {
+        text.replacingOccurrences(of: "[:]//", with: "://", options: .literal)
+    }
 }

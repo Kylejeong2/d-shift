@@ -106,7 +106,7 @@ final class Scratchpad: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         window.appearance = NSAppearance(named: .darkAqua)
         window.minSize = NSSize(width: 280, height: 200)
 
-        let configuration = WKWebViewConfiguration()
+        let configuration = WKWebViewConfiguration.isolated()
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         for name in ["changed", "copy", "close"] {

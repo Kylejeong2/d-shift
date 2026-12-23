@@ -44,11 +44,18 @@ struct ComputerUseTool: Tool {
     /// The task as both the approval card shows it and Codex receives it. Blank-line runs could push part of it out of
     /// view, and invisible or direction-changing characters could make it read differently than it runs.
     static func task(in input: JSON) -> String {
-        let visible = (input["task"] as? String ?? "").unicodeScalars.filter {
-            $0 == "\n" || !($0.properties.generalCategory == .control || $0.properties.generalCategory == .format)
+        let brailleBlank: Unicode.Scalar = "\u{2800}"
+        let visible = (input["task"] as? String ?? "").unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
+            if CharacterSet.newlines.contains(scalar) { return "\n" }
+            if scalar == brailleBlank || scalar.properties.isWhitespace { return " " }
+            let isInvisible =
+                scalar.properties.isDefaultIgnorableCodePoint
+                || [.control, .format].contains(scalar.properties.generalCategory)
+            return isInvisible ? nil : scalar
         }
         return String(String.UnicodeScalarView(visible))
-            .replacingOccurrences(of: #"\n\s*\n"#, with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\n\s*\n\s*"#, with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: " {3,}", with: "  ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -235,8 +242,8 @@ enum CodexRunner {
         let message = params["message"] as? String ?? ""
         // Other MCP servers in the user's Codex setup can ask things too. The card says "Allow Computer Use to use
         // <app>?", so approving one of theirs there would be approving something the user never saw.
-        guard message.hasPrefix("Allow Computer Use to use "),
-            let app = CodexEventLog.appName(inApprovalPrompt: message)
+        guard let app = CodexEventLog.appName(inApprovalPrompt: message),
+            message == "Allow Computer Use to use \"\(app)\"?"
         else {
             Log.info("codex", "declined an elicitation that isn't a Computer Use app request")
             return ["action": "decline", "content": NSNull(), "_meta": NSNull()]

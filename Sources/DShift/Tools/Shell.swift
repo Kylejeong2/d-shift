@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Decides which shell commands memory search may run. The gate matters because the model also reads screen
 /// content, which may contain injected instructions. Allowed: a pipeline of allowlisted read-only programs with
@@ -11,7 +12,8 @@ enum ShellPolicy {
     private struct Program {
         /// Single-letter flags that take no value and can be combined, as in `-rni`.
         var letters = ""
-        /// Single-letter flags followed by a value, as in `-A3` or `-A 3`.
+        /// Single-letter flags followed by a value, as in `-A3` or `-A 3`. Only for programs that accept `-A3`: `tree`
+        /// would read the rest of the word as more flags, so its flags are whole words.
         var valueLetters = ""
         /// Whole-word flags, compared without any `=value`.
         var words: Set<String> = []
@@ -45,14 +47,14 @@ enum ShellPolicy {
             words: [
                 "-name", "-iname", "-path", "-ipath", "-type", "-maxdepth", "-mindepth", "-size", "-mtime", "-mmin",
                 "-newer", "-print", "-print0", "-not", "-o", "-or", "-a", "-and", "-empty", "-prune", "-ls",
-            ], expandsGlobs: false),
+            ], allowsNumericFlag: true, expandsGlobs: false),
         "ls": Program(letters: "1AaCFGghlmnopRrSsTtuUx"),
         "cat": Program(letters: "benstv"),
         "head": Program(letters: "q", valueLetters: "nc", allowsNumericFlag: true),
         "tail": Program(letters: "qr", valueLetters: "nc", allowsNumericFlag: true),
         "wc": Program(letters: "clmwL"),
         "tree": Program(
-            letters: "aCDdfhinpst", valueLetters: "LPI", words: ["--noreport", "--dirsfirst", "--prune"]),
+            letters: "aCDdfhinpst", words: ["-L", "-P", "-I", "--noreport", "--dirsfirst", "--prune"]),
         "file": Program(letters: "bhI"),
         "stat": Program(letters: "lnqrsx", valueLetters: "ft"),
     ]
@@ -67,7 +69,11 @@ enum ShellPolicy {
         var stages: [String] = []
         for words in pipeline {
             guard let name = words.first, !name.hasGlob, let program = programs[name.text] else { return nil }
-            for word in words.dropFirst() where !isAllowed(word, for: program) { return nil }
+            var isPattern = false
+            for word in words.dropFirst() {
+                guard isInsideFolder(word), isPattern || isAllowedFlag(word.text, for: program) else { return nil }
+                isPattern = !isPattern && takesPatternNext(word.text, program)
+            }
             stages.append(words.map { $0.quoted(expandingGlobs: program.expandsGlobs) }.joined(separator: " "))
         }
         return stages.joined(separator: " | ")
@@ -104,8 +110,13 @@ enum ShellPolicy {
         var quote: Unicode.Scalar?
         // Scalars, not Characters: "\r\n" and a symbol with a combining mark are each a single Character that doesn't
         // equal the byte bash acts on.
+        var previous: Unicode.Scalar = " "
         for scalar in command.unicodeScalars {
-            guard !forbidden.contains(scalar), scalar.value >= 0x20, scalar.value != 0x7F,
+            // A mark on a symbol would also hide that symbol from the String checks below.
+            let isMarkOnSymbol =
+                scalar.properties.isGraphemeExtend && previous.isASCII && !previous.properties.isAlphabetic
+            previous = scalar
+            guard !isMarkOnSymbol, !forbidden.contains(scalar), scalar.value >= 0x20, scalar.value != 0x7F,
                 scalar == " " || !scalar.properties.isWhitespace
             else { return nil }
             if let open = quote {
@@ -127,7 +138,14 @@ enum ShellPolicy {
         return pipeline
     }
 
-    private static func isAllowed(_ word: Word, for program: Program) -> Bool {
+    /// True for `-e` and `--regexp`, whose next word is a pattern even if it starts with a dash, as list items do.
+    private static func takesPatternNext(_ text: String, _ program: Program) -> Bool {
+        if text == "--regexp" { return true }
+        guard program.valueLetters.contains("e"), text.hasPrefix("-"), !text.hasPrefix("--") else { return false }
+        return text.last == "e" && text.dropFirst().dropLast().allSatisfy(program.letters.contains)
+    }
+
+    private static func isInsideFolder(_ word: Word) -> Bool {
         let text = word.text
         // "://" keeps a refused or failed command from echoing a link the model made up, which web_fetch would open.
         guard !text.hasPrefix("/"), !text.contains("~"), !text.contains(".."), !text.contains("=/"),
@@ -138,6 +156,12 @@ enum ShellPolicy {
         where component.first?.scalar == "." && component.contains(where: \.isGlob) {
             return false
         }
+        return true
+    }
+
+    private static func isAllowedFlag(_ text: String, for program: Program) -> Bool {
+        // `tail` reads `+1f` as flags.
+        guard !text.hasPrefix("+") else { return false }
         guard text.hasPrefix("-"), text != "-", text != "--" else { return true }
         guard !text.contains("/") else { return false }
         if program.words.contains(String(text.prefix { $0 != "=" })) { return true }
@@ -160,14 +184,20 @@ enum ShellRunner {
     /// status. Cancelling the calling task kills it.
     static func run(_ command: String, in directory: URL) async -> String {
         let process = Process()
+        let isCancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
-            await Task.detached { execute(process, command, in: directory) }.value
+            await Task.detached {
+                execute(process, command, in: directory, isCancelled: { isCancelled.withLock { $0 } })
+            }.value
         } onCancel: {
+            isCancelled.withLock { $0 = true }
             killTree(process)
         }
     }
 
-    private static func execute(_ process: Process, _ command: String, in directory: URL) -> String {
+    private static func execute(_ process: Process, _ command: String, in directory: URL, isCancelled: () -> Bool)
+        -> String
+    {
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = ["--noprofile", "--norc", "-c", command]
         process.currentDirectoryURL = directory
@@ -188,6 +218,8 @@ enum ShellRunner {
         } catch {
             return "Failed to start bash: \(error.localizedDescription)"
         }
+        // A cancel that came before the launch had nothing to kill.
+        if isCancelled() { killTree(process) }
         let killer = DispatchWorkItem { killTree(process) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
         var data = Data()

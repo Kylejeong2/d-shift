@@ -15,6 +15,8 @@ struct ShellPolicyTests {
         "grep -A3 -n term notes.md",
         "head -20 notes.md",
         "cat people/*.md",
+        #"find . -name "*.md" -mtime -7"#,
+        #"grep -n -e "- Role" me.md"#,
     ])
     func allowsReadOnlyCommandsInsideTheFolder(_ command: String) {
         #expect(ShellPolicy.isReadOnlyWithinFolder(command))
@@ -41,6 +43,8 @@ struct ShellPolicyTests {
         "ls\r\nwhoami",
         "ls >\u{301} notes.md",
         "ls\u{2028}whoami",
+        "cat /\u{301}etc/passwd",
+        "rg -\u{301}-pre=sh term",
         #"cat .""./secret"#,
         #"cat '.'./secret"#,
         "cat .?/secret",
@@ -54,6 +58,12 @@ struct ShellPolicyTests {
         "find . -fprint0 out.md",
         "tree -o me.md",
         "tree -ao me.md",
+        "tree -Po x me.md",
+        "tree -Lo 2 me.md",
+        "tail +1f notes.md",
+        "rg -e x --pre=sh term",
+        "rg -e -e --pre=sh term",
+        "grep -e /etc/passwd notes.md",
         "file -C -m notes.md",
         "file -f notes.md",
         "tail -f notes.md",

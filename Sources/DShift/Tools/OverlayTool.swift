@@ -357,7 +357,7 @@ final class OverlayController: NSObject, WKNavigationDelegate {
         window.hasShadow = false
         window.ignoresMouseEvents = true
         window.hidesOnDeactivate = false
-        let configuration = WKWebViewConfiguration()
+        let configuration = WKWebViewConfiguration.isolated()
         let hitAreas = HitAreaReceiver()
         configuration.userContentController.add(hitAreas, name: "hitAreas")
         configuration.userContentController.add(OverlayLogReceiver(), name: "overlayLog")
