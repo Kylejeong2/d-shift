@@ -10,8 +10,15 @@ A screen-aware AI sidebar for macOS. Double-tap **Shift** anywhere, ask a questi
 
 ## Demos
 
-- [▶ D-Shift in action](https://x.com/kylejeong/status/2108977304202535120): ask about what you're reading or watching without leaving it, and have D-Shift take actions for you.
-- [▶ Fully local D-Shift](https://x.com/kylejeong/status/2124655496120742238): the sidebar on Inkling 2 Mini through Ollama, working without internet. This is an experiment in [#4](https://github.com/Kylejeong2/d-shift/pull/4) and isn't in the downloads below.
+Ask about what you're reading without leaving it, then have D-Shift act for you:
+
+[![D-Shift explains a blog post with a diagram, then opens another post in a new tab](docs/media/demo.webp)](https://x.com/kylejeong/status/2108977304202535120)
+
+The sidebar running fully locally on Inkling 2 Mini through Ollama. This is an experiment in [#4](https://github.com/Kylejeong2/d-shift/pull/4) and isn't in the downloads below:
+
+[![D-Shift on a local model explains a page and draws a comparison on screen](docs/media/local-model.webp)](https://x.com/kylejeong/status/2124655496120742238)
+
+Click a demo to watch it in full resolution on X.
 
 > Status: early (v0.x). macOS only. Expect rough edges and breaking changes.
 
