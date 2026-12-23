@@ -4,7 +4,7 @@ A screen-aware AI sidebar for macOS. Double-tap **Shift** anywhere, ask a questi
 
 - **Sees your screen without screenshots by default.** It reads the macOS accessibility tree of the window you're looking at, which is exact and cheap. Only when that isn't enough (images, charts, design apps) does the model take a screenshot, at most one per question.
 - **Remembers you, locally.** Memory is a plain folder of markdown files on your Mac. The model searches it with `grep`/`rg` and saves what it learns about you in the background, without cluttering the chat.
-- **Stays out of the way.** A translucent, non-activating panel that floats over every app and Space, never steals focus from the app you're asking about, and is hidden from screen recordings.
+- **Stays out of the way.** A translucent, non-activating panel that floats over every app and Space and never steals focus from the app you're asking about.
 - **Acts in your apps, in the background (optional).** If you have Codex with Computer Use, D-Shift can hand it tasks like "reply to Sam in Messages". Codex operates the app in the background while you keep working, and you approve every task first.
 - **Multiple chats.** Tabs, each with its own conversation and model session, plus live token, context-window, cache, and cost stats per chat.
 
@@ -12,15 +12,32 @@ A screen-aware AI sidebar for macOS. Double-tap **Shift** anywhere, ask a questi
 
 ## Install
 
-1. Download `D-Shift-<version>.zip` from the [latest release](https://github.com/Kylejeong2/d-shift/releases/latest), unzip it, and drag **D-Shift.app** into Applications.
+Two apps are built from this repository. Most people want the first.
+
+| App | Download from the [latest release](https://github.com/Kylejeong2/d-shift/releases/latest) | What it is |
+|---|---|---|
+| **D-Shift** (blue icon) | `D-Shift-<version>.zip` | The optimized release build |
+| **D-Shift Dev** (orange icon) | `D-Shift-Dev-<version>.zip` (releases after 0.2.0) | A debug build, for testing changes without touching your real memory, history, or API keys |
+
+1. Download the zip, unzip it, and drag the app into Applications.
 2. Open it. Builds aren't notarized by Apple yet, so macOS blocks the first launch. Go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the D-Shift message. Or run:
    ```bash
-   xattr -dr com.apple.quarantine /Applications/D-Shift.app
+   xattr -dr com.apple.quarantine /Applications/D-Shift.app      # or "/Applications/D-Shift Dev.app"
    ```
+   Releases after 0.2.0 include `SHA256SUMS.txt`. To check a download first, run `shasum -a 256 D-Shift-*.zip` and compare.
 3. Grant **Accessibility** when asked (System Settings > Privacy & Security > Accessibility), then quit and reopen D-Shift from the menu bar icon.
 4. Double-tap **Shift**, paste your [Anthropic API key](https://console.anthropic.com/settings/keys), and click Save. The key is stored in your Keychain.
 
 Requires macOS 14 (Sonoma) or later, on Apple silicon or Intel.
+
+**Opening it:** use Spotlight, Finder, or a terminal:
+
+```bash
+open -a "D-Shift"
+open -a "D-Shift Dev"
+```
+
+Only one runs at a time, so a single sidebar answers double-Shift. Opening one quits the other. Opening the one that's already running shows its sidebar. D-Shift Dev has "Dev" next to its menu bar icon, asks for its own permissions and API keys, and keeps its data in `~/Library/Application Support/DShift Dev`.
 
 **Updating:** replace the app in Applications. Because builds are ad-hoc signed, macOS may treat each update as a new app. If double-Shift stops working, remove D-Shift from the Accessibility list, add it again, and relaunch.
 
@@ -38,6 +55,20 @@ swift run
 On first launch macOS asks for **Accessibility** access. Grant it, then relaunch. A shift icon appears in the menu bar.
 
 Double-tap **Shift** to open or close the sidebar.
+
+### Install your build as an app
+
+`scripts/app.sh` builds this checkout, copies the app to `/Applications`, and opens it:
+
+```bash
+./scripts/app.sh install prod     # D-Shift.app, optimized
+./scripts/app.sh install dev      # D-Shift Dev.app, debug
+./scripts/app.sh open dev         # switch to one that's installed
+./scripts/app.sh stop dev
+./scripts/app.sh uninstall dev    # deletes the app and keeps its data
+```
+
+Installed apps don't read `./.env`. Paste the API key into the sidebar, or put it in `~/.config/dshift/.env`, which both apps read. Every reinstall is a new ad-hoc signature, so macOS may ask for Accessibility again.
 
 ### Permissions
 
@@ -112,12 +143,13 @@ See [docs/memory.md](docs/memory.md).
 
 ## Configuration
 
-Settings are read from the environment first, then `./.env`, then `~/.config/dshift/.env`, then the Keychain (where the in-app setup screen saves the API key).
+Settings are read from the environment first, then `./.env` (only with `swift run`), then `~/.config/dshift/.env`, then the Keychain (where the in-app setup screen saves the API key).
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | none (required) | API key. The app asks for it on first use if it isn't set elsewhere. Change it from the menu bar icon > Change API Key. |
-| `DSHIFT_DATA_DIR` | `~/Library/Application Support/DShift` | Memory and chat history location |
+| `OPENAI_API_KEY` | none | Turns on on-screen drawings and 3D models |
+| `DSHIFT_DATA_DIR` | `~/Library/Application Support/DShift` (`DShift Dev` for D-Shift Dev) | Memory and chat history location |
 | `DSHIFT_CODEX_PATH` | auto-detected | Path to the `codex` CLI, for computer use ([docs/tools.md](docs/tools.md)) |
 
 Model settings live in `Sources/DShift/Chat/ClaudeClient.swift`: the model (`claude-opus-5-5`) and effort (`low`, for fast sidebar answers).
@@ -126,9 +158,11 @@ Model settings live in `Sources/DShift/Chat/ClaudeClient.swift`: the model (`cla
 
 - Memory and history stay on your Mac.
 - Screen context (the app and window name on every message, the accessibility snapshot when the model calls `read_screen`, and screenshots when it takes one) and the memory overview are sent to the Anthropic API with your questions. Don't use D-Shift on screens you aren't comfortable sending.
-- The sidebar excludes itself from screenshots and screen recordings.
-- Computer-use tasks are sent to Codex (OpenAI) along with whatever Codex sees in the apps it operates. Each task needs your approval.
-- Memory search strips `ANTHROPIC_API_KEY` from the environment of the commands it runs.
+- If you add an OpenAI key, drawing on your screen sends OpenAI the focused window's accessibility text and a screenshot, without asking each time. Leave the key out to turn this off.
+- The sidebar is visible in screen recordings and shared screens. Only D-Shift's own screenshots leave it out.
+- Computer-use tasks are sent to Codex (OpenAI) along with whatever Codex sees in the apps it operates. Each task needs your approval, unless you turn on auto mode with `/auto` or Shift+Tab. Auto mode applies to every chat and stays on after a restart until you turn it off.
+- Memory search runs with a minimal environment that contains no API keys.
+- Password fields are left out of the accessibility text. Screenshots show whatever is on screen.
 - Because memory is saved automatically, text on your screen could in principle influence what gets saved (prompt injection). Writes are confined to markdown files in the memory folder; review it occasionally.
 
 ## Development
@@ -137,7 +171,8 @@ Model settings live in `Sources/DShift/Chat/ClaudeClient.swift`: the model (`cla
 swift build            # debug build
 swift run              # build and launch
 ./scripts/test.sh      # run tests (works with Xcode or Command Line Tools only)
-./scripts/bundle.sh    # build dist/D-Shift.app and a zip (universal, ad-hoc signed)
+./scripts/dev.sh       # run, and restart on every source change
+./scripts/bundle.sh    # build dist/D-Shift.app and a zip (universal, ad-hoc signed); add --dev for D-Shift Dev
 ```
 
 ### Releasing
@@ -148,7 +183,7 @@ Add the version's notes to `CHANGELOG.md`, then push a tag:
 git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 ```
 
-The Release workflow runs the tests, builds the universal app, and publishes a GitHub release with the zip and that version's changelog section. To ship signed and notarized builds, run `scripts/bundle.sh` with `CODESIGN_IDENTITY` (a Developer ID Application identity) and `NOTARY_PROFILE` set; see the comments at the top of the script.
+The Release workflow runs the tests, builds both universal apps, and publishes a GitHub release with their zips, checksums, and that version's changelog section. To ship signed and notarized builds, run `scripts/bundle.sh` with `CODESIGN_IDENTITY` (a Developer ID Application identity) and `NOTARY_PROFILE` set; see the comments at the top of the script.
 
 Project layout:
 

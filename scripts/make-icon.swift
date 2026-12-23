@@ -1,8 +1,12 @@
-// Renders the app icon (a blue rounded square with a white shift symbol) into an .iconset folder.
-// Usage: swift scripts/make-icon.swift <output.iconset>
+// Renders the app icon (a rounded square with a white shift symbol) into an .iconset folder: blue for the release app,
+// orange for the dev app.
+// Usage: swift scripts/make-icon.swift <output.iconset> [--dev]
 import AppKit
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let isDev = CommandLine.arguments.contains("--dev")
+let topColor = isDev ? NSColor(red: 1.00, green: 0.62, blue: 0.14, alpha: 1) : NSColor(red: 0.12, green: 0.50, blue: 0.98, alpha: 1)
+let bottomColor = isDev ? NSColor(red: 0.80, green: 0.30, blue: 0.02, alpha: 1) : NSColor(red: 0.02, green: 0.25, blue: 0.70, alpha: 1)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 
 func render(pixels: Int) -> Data {
@@ -17,8 +21,7 @@ func render(pixels: Int) -> Data {
     let inset = size * 0.1
     let tile = NSRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
     let path = NSBezierPath(roundedRect: tile, xRadius: tile.width * 0.225, yRadius: tile.width * 0.225)
-    NSGradient(starting: NSColor(red: 0.12, green: 0.50, blue: 0.98, alpha: 1),
-               ending: NSColor(red: 0.02, green: 0.25, blue: 0.70, alpha: 1))!.draw(in: path, angle: -90)
+    NSGradient(starting: topColor, ending: bottomColor)!.draw(in: path, angle: -90)
 
     let configuration = NSImage.SymbolConfiguration(pointSize: tile.width * 0.5, weight: .semibold)
         .applying(.init(paletteColors: [.white]))

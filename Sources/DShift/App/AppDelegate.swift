@@ -58,7 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setUpStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "shift", accessibilityDescription: "D-Shift")
+        statusItem.button?.image = NSImage(
+            systemSymbolName: "shift", accessibilityDescription: AppVariant.current.displayName)
+        if AppVariant.current.isDev { statusItem.button?.title = "Dev" }
         let menu = NSMenu()
         menu.addItem(withTitle: "Toggle Sidebar (Shift Shift)", action: #selector(toggleSidebar), keyEquivalent: "")
             .target = self
@@ -69,7 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Set OpenAI API Key...", action: #selector(setOpenAIKey), keyEquivalent: "").target =
             self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit D-Shift", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(
+            withTitle: "Quit \(AppVariant.current.displayName)", action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q")
         statusItem.menu = menu
     }
 
@@ -87,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.messageText = "OpenAI API Key"
         alert.informativeText =
-            "Used only for drawing on your screen (GPT-6.1 Sol Ultrafast). Open a new chat tab after saving. Leave empty to remove."
+            "Used for drawings and 3D models (GPT-6.1 Sol Ultrafast). Drawing over an app sends OpenAI that window's text and a screenshot. Open a new chat tab after saving. Leave empty to remove."
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         alert.accessoryView = field
         alert.addButton(withTitle: "Save")
