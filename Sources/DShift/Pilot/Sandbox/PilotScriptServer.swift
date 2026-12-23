@@ -15,6 +15,7 @@
         private let script: @Sendable (Int, String) -> Turn
         private var connections: [NWConnection] = []
         private var step = 0
+        private var lastSeen = ""
         private var responseCount = 0
         private var completedAt: [ContinuousClock.Instant] = []
         private var steers: [String] = []
@@ -88,7 +89,8 @@
             let input = (try? JSONSerialization.data(withJSONObject: request["input"] ?? [])) ?? Data()
             let seen = Self.texts(in: input)
             halts += seen.split(separator: "\n").filter { $0.hasPrefix("Stopped here") }.map(String.init)
-            let turn = script(step, seen)
+            if !seen.contains(PilotPrompt.unchanged) { lastSeen = seen }
+            let turn = script(step, seen.replacingOccurrences(of: PilotPrompt.unchanged, with: lastSeen))
             if let text = turn.text {
                 send(["type": "response.output_text.delta", "delta": text], on: connection)
             }

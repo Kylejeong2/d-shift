@@ -214,7 +214,7 @@
         private func actsWhileTheUserIsTalking() async throws {
             let server = try PilotScriptServer { _, seen in
                 if seen.contains("Finished talking") { return .init(text: "Both done.") }
-                if seen.contains("save it") {
+                if seen.contains("and please save it") {
                     return .init(
                         arguments: #"{"actions":[{"do":"press","element":\#(Self.element("Save", in: seen))}]}"#)
                 }
