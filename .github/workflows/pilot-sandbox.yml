@@ -1,0 +1,28 @@
+name: Pilot sandbox
+
+on:
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Tests/**"
+      - "Package.swift"
+      - ".github/workflows/pilot-sandbox.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pilot-sandbox-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  drive-a-real-window:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swift build -c release
+      - name: Drive the sandbox window
+        run: .build/release/DShift --pilot-e2e
