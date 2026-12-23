@@ -48,7 +48,8 @@ final class PilotEndToEnd {
         defer { end(session, server) }
         session.submit("Enter the name and save it")
         let saved = await eventually(6) { self.state.saved == 1 }
-        record("types a name and presses Save", saved && state.name == "Ada {Lovelace}", "\(state)")
+        record(
+            "types a name and presses Save", saved && state.name == "Ada {Lovelace}", "\(state) \(server.haltReasons)")
         let finished = await eventually(6) { session.phase == .finished("Saved.") }
         record("finishes with the model's reply", finished, "\(session.phase)")
         if let started = session.metrics.startedAt, let first = session.metrics.timeToFirstAction,
@@ -87,7 +88,7 @@ final class PilotEndToEnd {
         session.submit("Use the canvas and the notes")
         _ = await eventually(10) { if case .finished = session.phase { true } else { false } }
         _ = await eventually(2) { self.state.scrollOffset > 0 }
-        record("clicks by coordinates", state.canvasClicks == 1, "\(state) window \(frame)")
+        record("clicks by coordinates", state.canvasClicks == 1, "\(state) window \(frame) \(server.haltReasons)")
         record("drags", state.canvasDrags == 1, "\(state)")
         record("types and uses shortcuts", state.notes == "replaced", state.notes)
         record("scrolls", state.scrollOffset > 0, "\(state.scrollOffset)")
@@ -105,7 +106,9 @@ final class PilotEndToEnd {
         session.submit("Send it")
         let asked = await eventually(6) { Self.isConfirming(session) }
         try await Task.sleep(for: .milliseconds(300))
-        record("waits for approval before Send", asked && state.sent == 0, "\(session.phase) sent \(state.sent)")
+        record(
+            "waits for approval before Send", asked && state.sent == 0,
+            "\(session.phase) sent \(state.sent) \(server.haltReasons)")
         session.resolveApproval(false)
         _ = await eventually(6) { !Self.isConfirming(session) }
         let askedAgain = await eventually(6) { Self.isConfirming(session) }
@@ -118,7 +121,7 @@ final class PilotEndToEnd {
 
     private func neverTypesIntoPasswordFields() async throws {
         let server = try PilotScriptServer { step, seen in
-            guard step == 1 else { return .init(text: seen.contains("Blocked") ? "Blocked." : "Not blocked.") }
+            guard step == 1 else { return .init(text: seen.contains("password fields") ? "Blocked." : "Not blocked.") }
             let field = Self.element("Password", in: seen)
             return .init(
                 arguments: #"{"actions":[{"do":"press","element":\#(field)},{"do":"type","text":"hunter2"}]}"#)
@@ -128,7 +131,9 @@ final class PilotEndToEnd {
         session.submit("Fill in the password")
         _ = await eventually(6) { if case .finished = session.phase { true } else { false } }
         record("never types into password fields", state.secret.isEmpty, "\(session.phase)")
-        record("tells the model it was blocked", session.phase == .finished("Blocked."), "\(session.phase)")
+        record(
+            "blocks because it is a password field", session.phase == .finished("Blocked."),
+            "\(session.phase) \(server.haltReasons)")
     }
 
     private func yieldsToTheUser() async throws {
@@ -150,15 +155,18 @@ final class PilotEndToEnd {
         _ = await eventually(6) { session.phase != .working("Starting") }
         try await Task.sleep(for: .milliseconds(200))
         for step in 0..<12 {
-            CGEvent(
+            let event = CGEvent(
                 mouseEventSource: nil, mouseType: .mouseMoved,
-                mouseCursorPosition: CGPoint(x: 100 + step * 10, y: 200), mouseButton: .left)?
-                .post(tap: .cghidEventTap)
+                mouseCursorPosition: CGPoint(x: 100 + step * 10, y: 200), mouseButton: .left)
+            event?.setIntegerValueField(.mouseEventDeltaX, value: 10)
+            event?.post(tap: .cghidEventTap)
             try await Task.sleep(for: .milliseconds(10))
         }
         let paused = await eventually(3) { session.phase == .paused }
         try await Task.sleep(for: .milliseconds(1800))
-        record("mouse movement pauses the run", paused && state.saved == savedBefore, "\(session.phase)")
+        record(
+            "mouse movement pauses the run", paused && state.saved == savedBefore,
+            "\(session.phase) \(server.haltReasons)")
         session.resume()
         let resumed = await eventually(6) { session.phase == .finished("Resumed.") }
         record("continues only when asked", resumed && state.saved == savedBefore, "\(session.phase)")

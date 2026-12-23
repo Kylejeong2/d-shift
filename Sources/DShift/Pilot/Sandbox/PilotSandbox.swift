@@ -4,6 +4,8 @@ import AppKit
 final class PilotSandbox {
     private let stateURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("pilot-\(UUID().uuidString).json")
+    private let executable = FileManager.default.temporaryDirectory
+        .appendingPathComponent("Pilot Sandbox \(UUID().uuidString.prefix(8))")
     private let fixture = Process()
 
     var processIdentifier: pid_t { fixture.processIdentifier }
@@ -14,7 +16,9 @@ final class PilotSandbox {
 
     func launch() async throws {
         guard AXIsProcessTrusted() else { throw PilotError.missingPermission("Accessibility") }
-        fixture.executableURL = Bundle.main.executableURL
+        guard let source = Bundle.main.executableURL else { throw PilotError.transport("no executable") }
+        try FileManager.default.copyItem(at: source, to: executable)
+        fixture.executableURL = executable
         fixture.arguments = ["--pilot-fixture", stateURL.path]
         try fixture.run()
         let isReady = await Self.eventually(15) {
@@ -31,6 +35,7 @@ final class PilotSandbox {
     func tearDown() {
         if fixture.isRunning { fixture.terminate() }
         try? FileManager.default.removeItem(at: stateURL)
+        try? FileManager.default.removeItem(at: executable)
     }
 
     static func eventually(_ seconds: Double, _ condition: () -> Bool) async -> Bool {

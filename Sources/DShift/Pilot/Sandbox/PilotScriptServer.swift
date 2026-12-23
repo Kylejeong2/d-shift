@@ -17,6 +17,7 @@ final class PilotScriptServer: @unchecked Sendable {
     private var responseCount = 0
     private var completedAt: [ContinuousClock.Instant] = []
     private var steers: [String] = []
+    private var halts: [String] = []
 
     init(script: @escaping @Sendable (Int, String) -> Turn) throws {
         self.script = script
@@ -29,6 +30,7 @@ final class PilotScriptServer: @unchecked Sendable {
         listener = try NWListener(using: parameters)
     }
 
+    var haltReasons: [String] { queue.sync { halts } }
     var steeringMessages: [String] { queue.sync { steers } }
     var completions: [ContinuousClock.Instant] { queue.sync { completedAt } }
 
@@ -83,7 +85,9 @@ final class PilotScriptServer: @unchecked Sendable {
 
         step += 1
         let input = (try? JSONSerialization.data(withJSONObject: request["input"] ?? [])) ?? Data()
-        let turn = script(step, Self.texts(in: input))
+        let seen = Self.texts(in: input)
+        halts += seen.split(separator: "\n").filter { $0.hasPrefix("Stopped here") }.map(String.init)
+        let turn = script(step, seen)
         if let text = turn.text {
             send(["type": "response.output_text.delta", "delta": text], on: connection)
         }
