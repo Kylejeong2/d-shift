@@ -30,6 +30,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sidebar?.show()
     }
 
+    /// Finder, Spotlight, and `open` reactivate the running app rather than launching it again.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showSidebar()
+        return false
+    }
+
     /// Accessory apps get no menu bar, and without an Edit menu Cmd+C/X/A have nothing to route to, so text
     /// selected in replies couldn't be copied. The menu is never visible; it only supplies the key equivalents.
     private func setUpEditMenu() {
@@ -39,8 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(.separator())
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        // Cmd+V is handled by the input bar so it can attach copied images.
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "")
+        // The chat input handles Cmd+V before the menu does, so it can attach copied images. This one serves the key fields.
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let editItem = NSMenuItem()
         editItem.submenu = edit
@@ -86,12 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sidebar.reveal()
     }
 
-    /// Optional key for on-screen graphics. Saved to the keychain; an empty field removes it. New chat tabs pick it up.
+    /// Optional key for on-screen graphics. Saved to the keychain; an empty field removes it.
     @objc private func setOpenAIKey() {
         let alert = NSAlert()
         alert.messageText = "OpenAI API Key"
         alert.informativeText =
-            "Used for drawings and 3D models (GPT-6.1 Sol Ultrafast). Drawing over an app sends OpenAI that window's text and a screenshot. Open a new chat tab after saving. Leave empty to remove."
+            "Used for drawings and 3D models (GPT-6.1 Sol Ultrafast). Drawing over an app sends OpenAI that window's text and a screenshot. Leave empty to remove."
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         alert.accessoryView = field
         alert.addButton(withTitle: "Save")
@@ -105,5 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             Keychain.save(key, for: "OPENAI_API_KEY")
         }
+        // The alert took the keyboard; hand it to the chat.
+        sidebar.show()
     }
 }

@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - `/clear` during a reply could crash the app or bring the cleared chat back.
 - Stop now also skips tool calls that hadn't started yet.
 - Memory files added or renamed inside a subfolder show up without restarting.
+- After you save an API key, the chat is ready to type in, and drawing tools work in tabs that were already open. Cmd+V works in the key fields.
+- Opening D-Shift from Finder or Spotlight while it runs shows its sidebar.
 - A diagram no longer hangs the chat when Mermaid can't be loaded.
 
 ### Security

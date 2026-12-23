@@ -80,7 +80,7 @@ final class ChatModel: ObservableObject {
 
     private static let maxContextAttributeChars = 200
 
-    private let tools: ToolRegistry
+    private var tools: ToolRegistry
     private var apiMessages: [JSON] = []
     private var runTask: Task<Void, Never>?
     /// Every tool call in flight, including hidden ones that never get a transcript row.
@@ -100,6 +100,11 @@ final class ChatModel: ObservableObject {
             entries = saved.entries.map { Self.transcriptEntry(from: $0, chat: saved.id) }
             apiMessages = ChatArchive.apiMessages(for: saved.id)
         }
+        tools = Self.availableTools(tracker: tracker)
+    }
+
+    /// Rebuilt for every question, so a key added while the chat is open works right away.
+    private static func availableTools(tracker: AppTracker) -> ToolRegistry {
         var available: [Tool] = [
             ReadScreenTool(tracker: tracker), ScreenshotTool(tracker: tracker), MemorySearchTool(), MemoryWriteTool(),
             DiagramTool(), ScratchpadTool(),
@@ -111,7 +116,7 @@ final class ChatModel: ObservableObject {
             available.append(OverlayTool(tracker: tracker))
             available.append(ModelTool())
         }
-        tools = ToolRegistry(tools: available)
+        return ToolRegistry(tools: available)
     }
 
     /// Return: sends now when idle, otherwise queues behind the running turn.
@@ -248,6 +253,7 @@ final class ChatModel: ObservableObject {
         let previousMemoryOverview = lastSentMemoryOverview
         callsThisTurn = [:]
         toolCalls = [:]
+        tools = Self.availableTools(tracker: tracker)
         let firstReplyIndex = entries.count
         let content = userContent(for: question)
         let imageBlocks: [JSON] = attachments.flatMap { attachment -> [JSON] in
@@ -564,7 +570,7 @@ final class ChatModel: ObservableObject {
     ) -> String {
         var parts = ["<context app=\"\(contextAttribute(app))\" window=\"\(contextAttribute(windowTitle))\" />"]
         if memoryOverview != lastSentMemoryOverview {
-            parts.append("<memory>\n\(memoryOverview)\n</memory>")
+            parts.append("<memory>\n\(FetchableLinks.disarmed(in: memoryOverview))\n</memory>")
         }
         parts.append(question)
         return parts.joined(separator: "\n\n")
