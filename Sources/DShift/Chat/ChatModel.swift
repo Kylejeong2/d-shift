@@ -77,6 +77,7 @@ final class ChatModel: ObservableObject {
 
     let tracker: AppTracker
     let scroll = ScrollSignal()
+    private let services: ChatServices
 
     private static let maxContextAttributeChars = 200
 
@@ -85,38 +86,26 @@ final class ChatModel: ObservableObject {
     private var runTask: Task<Void, Never>?
     /// Every tool call in flight, including hidden ones that never get a transcript row.
     private var toolCalls: [String: ToolCallEntry] = [:]
+    /// Web searches and fetches this turn. A paused turn delivers their results in a later response.
+    private var serverCalls: [String: ToolCallEntry] = [:]
     private var callsThisTurn: [String: Int] = [:]
     private var pendingTakeover: QueuedMessage?
     private var lastSentMemoryOverview: String?
     /// `/clear` ran while a turn was unwinding, so whatever that turn still writes must be thrown away.
     private var wasClearedMidTurn = false
 
-    init(tracker: AppTracker, restoring saved: SavedChat? = nil) {
+    init(tracker: AppTracker, restoring saved: SavedChat? = nil, services: ChatServices? = nil) {
+        let services = services ?? .live
         self.tracker = tracker
+        self.services = services
         id = saved?.id ?? UUID()
         createdAt = saved?.createdAt ?? Date()
         if let saved {
             title = saved.title
-            entries = saved.entries.map { Self.transcriptEntry(from: $0, chat: saved.id) }
-            apiMessages = ChatArchive.apiMessages(for: saved.id)
+            entries = saved.entries.map { Self.transcriptEntry(from: $0, chat: saved.id, in: services.archiveDir) }
+            apiMessages = ChatArchive.apiMessages(for: saved.id, in: services.archiveDir)
         }
-        tools = Self.availableTools(tracker: tracker)
-    }
-
-    /// Rebuilt for every question, so a key added while the chat is open works right away.
-    private static func availableTools(tracker: AppTracker) -> ToolRegistry {
-        var available: [Tool] = [
-            ReadScreenTool(tracker: tracker), ScreenshotTool(tracker: tracker), MemorySearchTool(), MemoryWriteTool(),
-            DiagramTool(), ScratchpadTool(),
-        ]
-        if let codexPath = ComputerUseTool.locateCodex() {
-            available.append(ComputerUseTool(codexPath: codexPath))
-        }
-        if OpenAIClient.hasKey {
-            available.append(OverlayTool(tracker: tracker))
-            available.append(ModelTool())
-        }
-        return ToolRegistry(tools: available)
+        tools = ToolRegistry(tools: services.tools(tracker))
     }
 
     /// Return: sends now when idle, otherwise queues behind the running turn.
@@ -220,11 +209,13 @@ final class ChatModel: ObservableObject {
         entries.append(.text(TextEntry(role: .user, text: message.text, attachments: message.attachments)))
         save()
         let historyNote = message.attachments.isEmpty ? "" : "\n[\(message.attachments.count) image(s) attached]"
-        ChatHistory.append(role: "user", text: question + historyNote, app: tracker.app?.localizedName, chat: id)
+        services.recordHistory("user", question + historyNote, tracker.app?.localizedName, id)
         isRunning = true
         turnStartedAt = Date()
         runTask = Task {
             await runTurn(question: question, attachments: message.attachments)
+            // A reply that failed or was cut off can leave calls that will never run.
+            for case .tool(let call) in entries where !call.isFinished { call.status = .cancelled }
             isRunning = false
             isToolActive = false
             turnStartedAt = nil
@@ -253,7 +244,9 @@ final class ChatModel: ObservableObject {
         let previousMemoryOverview = lastSentMemoryOverview
         callsThisTurn = [:]
         toolCalls = [:]
-        tools = Self.availableTools(tracker: tracker)
+        serverCalls = [:]
+        // Rebuilt for every question, so a key added while the chat is open works right away.
+        tools = ToolRegistry(tools: services.tools(tracker))
         let firstReplyIndex = entries.count
         let content = userContent(for: question)
         let imageBlocks: [JSON] = attachments.flatMap { attachment -> [JSON] in
@@ -341,9 +334,8 @@ final class ChatModel: ObservableObject {
         defer { textEntries.values.forEach { $0.flush() } }
 
         Self.repairDanglingToolUses(&apiMessages)
-        var serverCalls: [String: ToolCallEntry] = [:]
-        for try await event in ClaudeClient.stream(
-            system: Self.systemPrompt, messages: apiMessages, tools: tools.definitions + Self.serverTools)
+        for try await event in services.stream(
+            Self.systemPrompt, apiMessages, tools.definitions + Self.serverTools)
         {
             message.apply(event)
             switch event {
@@ -395,13 +387,13 @@ final class ChatModel: ObservableObject {
 
         if let reply = textEntries.sorted(by: { $0.key < $1.key }).map({ $0.value }).last {
             reply.flush()
-            ChatHistory.append(role: "assistant", text: reply.text, app: tracker.app?.localizedName, chat: id)
+            services.recordHistory("assistant", reply.text, tracker.app?.localizedName, id)
         }
         // A cancelled stream can end without throwing. Treat it as cancelled, never as a finished reply: a
         // half-streamed tool_use saved as a normal turn breaks every later request with a 400.
         try Task.checkCancellation()
-        guard !message.blocks.isEmpty else { throw ClaudeError.stream("Empty response") }
         message.dropEmptyTextBlocks()
+        guard !message.blocks.isEmpty else { throw ClaudeError.stream("Empty response") }
         return message
     }
 
@@ -444,7 +436,7 @@ final class ChatModel: ObservableObject {
                 throw ToolError.limitReached(tool.name, limit)
             }
 
-            if tool.requiresApproval(for: input), !AutoMode.isOn, !(await entry.requestApproval()) {
+            if tool.requiresApproval(for: input), !services.isAutoModeOn(), !(await entry.requestApproval()) {
                 entry.status = .denied
                 return (ToolOutput(text: "The user declined this action."), true)
             }
@@ -459,7 +451,7 @@ final class ChatModel: ObservableObject {
                         self?.scroll.tick += 1
                     },
                     requestAccess: { [weak self] app in
-                        if AutoMode.isOn {
+                        if self?.services.isAutoModeOn() == true {
                             Log.info("auto", "allowed \(app) for this task")
                             return .once
                         }
@@ -590,7 +582,7 @@ final class ChatModel: ObservableObject {
     /// so questions that don't need the screen don't pay for it.
     private func userContent(for question: String) -> String {
         let app = tracker.app?.localizedName ?? "none"
-        let overview = Memory.overview()
+        let overview = services.memoryOverview()
         let content = Self.formatUserContent(
             question: question,
             app: app,
@@ -659,7 +651,7 @@ final class ChatModel: ObservableObject {
         attachments = []
         wasClearedMidTurn = isRunning
         resetConversation()
-        ChatArchive.delete(id)
+        ChatArchive.delete(id, in: services.archiveDir)
     }
 
     private func resetConversation() {
@@ -701,13 +693,16 @@ final class ChatModel: ObservableObject {
             id: id, title: title, createdAt: createdAt, updatedAt: Date(),
             app: tracker.app?.localizedName, entries: savedEntries
         )
-        ChatArchive.save(chat, apiMessages: apiMessages, attachments: allAttachments)
+        ChatArchive.save(chat, apiMessages: apiMessages, attachments: allAttachments, in: services.archiveDir)
     }
 
-    private static func transcriptEntry(from saved: SavedChat.Entry, chat: UUID) -> TranscriptEntry {
+    private static func transcriptEntry(from saved: SavedChat.Entry, chat: UUID, in archiveDir: URL) -> TranscriptEntry
+    {
         switch saved.kind {
         case .user, .assistant:
-            let attachments = saved.attachmentIDs.compactMap { ChatArchive.attachment($0, in: chat) }
+            let attachments = saved.attachmentIDs.compactMap {
+                ChatArchive.attachment($0, in: chat, directory: archiveDir)
+            }
             return .text(
                 TextEntry(role: saved.kind == .user ? .user : .assistant, text: saved.text, attachments: attachments))
         case .tool:

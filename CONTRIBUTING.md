@@ -16,7 +16,9 @@ Read [docs/architecture.md](docs/architecture.md) for a tour of the code.
 ## Before opening a PR
 
 - `swift build` succeeds with no new warnings.
-- `./scripts/test.sh` passes. Add tests for logic you change, especially anything in `ShellPolicy` (security-sensitive).
+- `./scripts/test.sh` passes. Add tests for logic you change, especially anything in `ShellPolicy` (security-sensitive). It gives the tests a throwaway data folder, so use it rather than `swift test`.
+- Changes to the agent loop have a test in `ChatTurnTests` or `ChatControlTests`. `ChatHarness` scripts the model's replies and checks that every request is one the API accepts.
+- Tests don't compare timings or sleep for a fixed time. Wait for a condition with `waitUntil`.
 - `./scripts/format.sh` has been run; CI fails if `./scripts/format.sh --check` reports anything. Rules live in `.swift-format`.
 - You launched the app and exercised the change. For UI changes, include a screenshot or short recording.
 - Never commit `.env`, memory, history, or screenshots containing personal data.

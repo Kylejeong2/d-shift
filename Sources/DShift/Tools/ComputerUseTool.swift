@@ -90,10 +90,10 @@ enum CodexRunner {
     static func run(
         task: String,
         codexPath: String,
+        workDir: URL = Config.dataDir.appendingPathComponent("codex", isDirectory: true),
         progress: @escaping (String) -> Void,
         requestAccess: @escaping (String) async -> AppAccess
     ) async throws -> String {
-        let workDir = Config.dataDir.appendingPathComponent("codex", isDirectory: true)
         let runsDir = workDir.appendingPathComponent("runs", isDirectory: true)
         try FileManager.default.createDirectory(at: runsDir, withIntermediateDirectories: true)
         removeOldRuns(in: runsDir)

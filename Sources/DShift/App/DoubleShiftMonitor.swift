@@ -20,7 +20,7 @@ final class DoubleShiftMonitor {
         monitor = EventMonitor(matching: [.flagsChanged, .keyDown]) { [weak self] in self?.handle($0) }
     }
 
-    private func handle(_ event: NSEvent) {
+    func handle(_ event: NSEvent) {
         guard event.type == .flagsChanged,
             event.keyCode == Self.leftShiftKeyCode || event.keyCode == Self.rightShiftKeyCode
         else {

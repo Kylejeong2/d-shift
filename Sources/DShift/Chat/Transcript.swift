@@ -152,7 +152,7 @@ struct MarkdownCache {
                 }
             }
         } else {
-            committedSegments.append(.code(MessageSegment.extractCode(part)))
+            committedSegments.append(.code(MessageSegment.extractCode(part, isClosed: true)))
         }
         nextPartIndex += 1
         trailingSegment = nil
@@ -168,7 +168,7 @@ struct MarkdownCache {
                 trailingSegment = .prose(prose, parseTrailingProse(prose))
             }
         } else {
-            trailingSegment = .code(MessageSegment.extractCode(tail))
+            trailingSegment = .code(MessageSegment.extractCode(tail, isClosed: false))
         }
     }
 

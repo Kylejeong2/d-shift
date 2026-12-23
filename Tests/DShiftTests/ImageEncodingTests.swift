@@ -35,24 +35,4 @@ struct ImageEncodingTests {
         #expect(info.decodedWidth == 640)
         #expect(info.decodedHeight == 360)
     }
-
-    @Test func directEncodingBeatsTiffRoundTripOnRetinaDisplay() {
-        let result = ImageEncodingTestHelpers.runRetinaBenchmark()
-        let jpegSpeedup = result.beforeJpegMs / result.afterJpegMs
-        let pngSpeedup = result.beforePngMs / result.afterPngMs
-        let cgJpegSpeedup = result.bitmapRepJpegMs / result.afterCGJpegMs
-        print(
-            """
-            [RETINA 2880x1800 BENCHMARK]
-              Eliminated TIFF intermediate: \(result.tiffBytes) bytes
-              NSImage JPEG (0.85): BEFORE \(result.beforeJpegMs) ms vs AFTER \(result.afterJpegMs) ms (\(jpegSpeedup)x)
-              NSImage PNG:         BEFORE \(result.beforePngMs) ms vs AFTER \(result.afterPngMs) ms (\(pngSpeedup)x)
-              CGImage JPEG (0.80): BitmapRep \(result.bitmapRepJpegMs) ms vs Direct \(result.afterCGJpegMs) ms (\(cgJpegSpeedup)x)
-            """)
-        #expect(result.tiffBytes > 20_000_000)
-        #expect(result.afterJpegBytes > 0)
-        #expect(result.afterPngBytes > 0)
-        #expect(result.afterJpegMs < result.beforeJpegMs)
-        #expect(result.afterPngMs < result.beforePngMs)
-    }
 }
