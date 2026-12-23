@@ -95,6 +95,41 @@ struct PilotAXIndexTests {
         #expect(PilotAXIndex.visibleFrame(CGRect(x: 10, y: 10, width: 0, height: 20), in: clip) == nil)
     }
 
+    @Test func namesTheTrashAndWindowButtons() {
+        let trash = PilotAXIndex.Node(role: "AXDockItem", subrole: "AXTrashDockItem", title: "Papierkorb")
+        #expect(trash.label == "Trash")
+        #expect(PilotAXIndex.Node(role: "AXButton", subrole: "AXCloseButton").label == "Close")
+        #expect(PilotAXIndex.Node(role: "AXButton", subrole: "AXCloseButton", title: "Done").label == "Done")
+        #expect(PilotAXIndex.Node(role: "AXButton").label.isEmpty)
+    }
+
+    @Test func recognizesEmbeddedTerminals() {
+        func isTerminal(_ description: String = "", names: [String] = [], classes: [String] = []) -> Bool {
+            PilotAXIndex.isTerminal(roleDescription: description, names: names, classes: classes)
+        }
+        #expect(isTerminal("terminal"))
+        #expect(isTerminal(names: ["Terminal 1, zsh"]))
+        #expect(isTerminal(names: ["", "Terminal"]))
+        #expect(isTerminal(names: ["Terminal, bash"]))
+        #expect(isTerminal(classes: ["xterm-helper-textarea"]))
+        #expect(isTerminal(classes: ["focus", "jp-Terminal"]))
+        #expect(!isTerminal("text field", names: ["terminal.swift, Editor Group 1"], classes: ["monaco-editor"]))
+        #expect(!isTerminal(names: ["Airport terminal", "Terminals"]))
+        #expect(!isTerminal())
+    }
+
+    @Test func restartsCaptureWhenPrivateAppsChange() {
+        func exposes(_ running: Set<pid_t>, known: Set<pid_t>, hidden: Set<pid_t>, onScreen: Set<pid_t>) -> Bool {
+            PilotScreenFeed.exposesPrivateApps(running: running, known: known, hidden: hidden) { onScreen }
+        }
+        #expect(!exposes([], known: [], hidden: [1], onScreen: [1, 5]))
+        #expect(exposes([7], known: [], hidden: [1], onScreen: []))
+        #expect(exposes([], known: [7], hidden: [1, 7], onScreen: []))
+        #expect(!exposes([7], known: [7], hidden: [1, 7], onScreen: [7]))
+        #expect(!exposes([7], known: [7], hidden: [1], onScreen: [5]))
+        #expect(exposes([7], known: [7], hidden: [1], onScreen: [5, 7]))
+    }
+
     @Test func scalesLargeDisplaysIntoModelSpace() {
         let small = PilotScreenFeed.space(for: CGRect(x: 0, y: 0, width: 1512, height: 982))
         #expect(small == PilotSpace(origin: .zero, scale: 1))

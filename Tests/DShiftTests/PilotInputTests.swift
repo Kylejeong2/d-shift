@@ -59,6 +59,29 @@ struct PilotInputTests {
         #expect(PilotHands.keystrokes(for: "") == [])
     }
 
+    @Test(arguments: ["user\tsecret", "text\t ", "\t\t", "a\t\n", "\u{7F}", "a\u{8}", "\u{19}", "\u{F728}"])
+    func rejectsTextThatLeavesTheField(text: String) {
+        let error = #expect(throws: PilotError.self) { try PilotHands.validate(text) }
+        guard case .invalidAction = error else {
+            Issue.record("expected invalidAction")
+            return
+        }
+    }
+
+    @Test(arguments: ["", "user\t", "a\nb", "a\r\n", "héllo 👋 wörld", "👩‍👩‍👧‍👦", "日本語"])
+    func acceptsOrdinaryText(text: String) throws {
+        try PilotHands.validate(text)
+    }
+
+    @Test func fallsBackToTypingOnlyInEntryFields() {
+        #expect(PilotMac.canType("Ada Lovelace", into: "AXTextField"))
+        #expect(PilotMac.canType("", into: "AXTextArea"))
+        #expect(!PilotMac.canType("a b", into: "AXButton"))
+        #expect(!PilotMac.canType("a", into: "AXCheckBox"))
+        #expect(!PilotMac.canType("a\tb", into: "AXTextField"))
+        #expect(!PilotMac.canType("a\n", into: "AXTextArea"))
+    }
+
     @Test func settlesOnQuietScreenWithinLimits() {
         func settled(_ elapsed: Int, _ sinceChange: Int?) -> Bool {
             PilotMac.hasSettled(

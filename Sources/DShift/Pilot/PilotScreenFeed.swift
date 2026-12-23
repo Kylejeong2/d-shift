@@ -12,6 +12,8 @@ final class PilotScreenFeed {
     private var frames: FrameStore?
     private var displayID: CGDirectDisplayID?
     private var excludesOwnWindows = false
+    private var privateApps: Set<pid_t> = []
+    private var hiddenApps: Set<pid_t> = []
     private var pending: Task<Void, Never>?
 
     var lastChangeAt: ContinuousClock.Instant? { isAvailable ? frames?.lastChangeAt : nil }
@@ -20,7 +22,8 @@ final class PilotScreenFeed {
         stream?.stopCapture(completionHandler: nil)
     }
 
-    /// Starts capturing the display, or restarts when the display, its size or the stream's health changed.
+    /// Starts capturing the display, or restarts when the display, its size, the stream's health or the set of running
+    /// password managers changed.
     func start(display: CGDirectDisplayID) async {
         await enqueue { await $0.restartIfNeeded(display) }
     }
@@ -59,6 +62,30 @@ final class PilotScreenFeed {
         return displays.prefix(Int(count)).max { overlap($0) < overlap($1) } ?? CGMainDisplayID()
     }
 
+    /// An app without windows can be missing from the shareable content, so one that shows a window later without being
+    /// hidden also counts as a change.
+    nonisolated static func exposesPrivateApps(
+        running: Set<pid_t>, known: Set<pid_t>, hidden: Set<pid_t>, onScreen: () -> Set<pid_t>
+    ) -> Bool {
+        if running != known { return true }
+        let unhidden = running.subtracting(hidden)
+        return !unhidden.isEmpty && !unhidden.isDisjoint(with: onScreen())
+    }
+
+    private static func runningPrivateApps() -> Set<pid_t> {
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            PilotPolicy.isPrivate(bundleID: $0.bundleIdentifier ?? "", name: $0.localizedName ?? "")
+        }
+        return Set(apps.map(\.processIdentifier))
+    }
+
+    private nonisolated static func appsOnScreen() -> Set<pid_t> {
+        let windows =
+            CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return Set(windows.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+    }
+
     private func enqueue(_ work: @escaping @MainActor (PilotScreenFeed) async -> Void) async {
         let previous = pending
         let task = Task { @MainActor [weak self] in
@@ -74,7 +101,11 @@ final class PilotScreenFeed {
         guard CGPreflightScreenCaptureAccess() else { return await halt() }
         let bounds = CGDisplayBounds(display)
         let newSpace = Self.space(for: bounds)
-        let isCurrent = isAvailable && displayID == display && space == newSpace && excludesOwnWindows
+        let running = Self.runningPrivateApps()
+        let isCurrent =
+            isAvailable && displayID == display && space == newSpace && excludesOwnWindows
+            && !Self.exposesPrivateApps(
+                running: running, known: privateApps, hidden: hiddenApps, onScreen: Self.appsOnScreen)
         if isCurrent, frames?.hasStopped == false { return }
         await halt()
 
@@ -82,7 +113,8 @@ final class PilotScreenFeed {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             guard let target = content.displays.first(where: { $0.displayID == display }) else { return }
             let hidden = content.applications.filter {
-                $0.processID == getpid() || PilotPolicy.isPrivate(bundleID: $0.bundleIdentifier)
+                $0.processID == getpid() || running.contains($0.processID)
+                    || PilotPolicy.isPrivate(bundleID: $0.bundleIdentifier, name: $0.applicationName)
             }
             let configuration = SCStreamConfiguration()
             configuration.width = Int((bounds.width * newSpace.scale).rounded())
@@ -102,7 +134,9 @@ final class PilotScreenFeed {
             frames = store
             space = newSpace
             displayID = display
-            excludesOwnWindows = hidden.contains { $0.processID == getpid() }
+            privateApps = running
+            hiddenApps = Set(hidden.map(\.processID))
+            excludesOwnWindows = hiddenApps.contains(getpid())
             isAvailable = true
         } catch {
             Log.info("pilot", "screen feed unavailable: \(error.localizedDescription)")

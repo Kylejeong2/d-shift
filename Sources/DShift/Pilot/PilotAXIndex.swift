@@ -18,10 +18,12 @@ struct PilotAXIndex {
         var isSecure: Bool { subrole == "AXSecureTextField" }
 
         var label: String {
+            if subrole == "AXTrashDockItem" { return "Trash" }
             let names = AXSnapshot.deduplicateTexts([title, detail].filter { !$0.isEmpty }).joined(separator: ", ")
             if !names.isEmpty { return names }
             if PilotAXIndex.readingRoles.contains(role), !value.isEmpty { return value }
-            return placeholder.isEmpty ? help : placeholder
+            if !placeholder.isEmpty { return placeholder }
+            return help.isEmpty ? PilotAXIndex.windowButtonLabels[subrole] ?? "" : help
         }
 
         var isListed: Bool {
@@ -46,7 +48,14 @@ struct PilotAXIndex {
     ]
     static let maxNodes = 1500
     static let maxCharacters = 24_000
+    static let hitIDs = -99...(-1)
+    static let defaultButtonID = -100
+    static let terminalID = -101
 
+    fileprivate static let windowButtonLabels = [
+        "AXCloseButton": "Close", "AXMinimizeButton": "Minimize", "AXZoomButton": "Zoom",
+        "AXFullScreenButton": "Full screen",
+    ]
     fileprivate static let readingRoles: Set<String> = ["AXStaticText", "AXHeading"]
     fileprivate static let unlistedRoles: Set<String> = [
         "AXWindow", "AXMenuBar", "AXMenu", "AXScrollBar", "AXValueIndicator", "AXSplitter", "AXColumn",
@@ -65,6 +74,13 @@ struct PilotAXIndex {
             kAXPlaceholderValueAttribute, kAXHelpAttribute, kAXEnabledAttribute, kAXSelectedAttribute,
             kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute,
         ] as CFArray
+    private static let terminalAttributes =
+        [
+            kAXRoleAttribute, kAXRoleDescriptionAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+            "AXDOMClassList", kAXParentAttribute,
+        ] as CFArray
+    private static let terminalClasses: Set<String> = ["hterm", "jp-terminal", "lm-terminal"]
+    private static let maxTerminalDepth = 8
 
     let pid: pid_t
     let appName: String
@@ -124,25 +140,101 @@ struct PilotAXIndex {
             .flatMap { AXSnapshot.string($0, kAXTitleAttribute) } ?? ""
     }
 
-    static func describe(_ handle: AXUIElement, id: Int, space: PilotSpace) -> PilotElement {
-        let node = read(handle).node
+    /// Nil when the app did not answer, so a failed read never looks like an ordinary element.
+    static func describe(_ handle: AXUIElement, id: Int, space: PilotSpace) -> PilotElement? {
+        guard let values = attributeValues(of: handle), values.first is String else { return nil }
+        let node = parse(values).node
         return element(id: id, node: node, label: node.label, frame: node.frame ?? .zero, space: space)
     }
 
-    /// The element under a screen point followed by the controls that contain it, with negative ids.
-    static func hitTest(pid: pid_t, at point: CGPoint, space: PilotSpace) -> [PilotElement] {
+    static func focused(
+        pid: pid_t, space: PilotSpace, retries: Bool
+    ) async -> (handle: AXUIElement, element: PilotElement)? {
+        func current() -> (handle: AXUIElement, element: PilotElement)? {
+            guard let handle = focusedHandle(pid: pid), let element = describe(handle, id: 0, space: space) else {
+                return nil
+            }
+            return (handle, element)
+        }
+        if let found = current() { return found }
+        guard retries else { return nil }
+        try? await Task.sleep(for: .milliseconds(20))
+        return current()
+    }
+
+    static func defaultButton(pid: pid_t, focused: AXUIElement?, space: PilotSpace) -> PilotElement? {
+        let windows = [
+            focused.flatMap { AXSnapshot.element($0, "AXTopLevelUIElement") },
+            AXSnapshot.element(application(pid), kAXFocusedWindowAttribute),
+        ]
+        for case let window? in windows {
+            AXUIElementSetMessagingTimeout(window, messagingTimeout)
+            guard let button = AXSnapshot.element(window, kAXDefaultButtonAttribute) else { continue }
+            return describe(button, id: defaultButtonID, space: space)
+        }
+        return nil
+    }
+
+    /// The element under a screen point followed by the controls that contain it, with ids from `hitIDs`.
+    /// Without a pid it asks the whole system, so it also sees the Dock, menu extras and notifications.
+    static func hitTest(
+        pid: pid_t? = nil, at point: CGPoint, space: PilotSpace
+    ) -> (pid: pid_t, elements: [PilotElement])? {
+        let root = pid.map(application) ?? AXUIElementCreateSystemWide()
+        // A timeout on the system-wide element applies to the whole process, so it is reset right after the call.
+        if pid == nil { AXUIElementSetMessagingTimeout(root, messagingTimeout) }
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(application(pid), Float(point.x), Float(point.y), &hit) == .success,
-            var current = hit
-        else { return [] }
-        var found = [describe(current, id: -1, space: space)]
+        let result = AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit)
+        if pid == nil { AXUIElementSetMessagingTimeout(root, 0) }
+
+        var owner: pid_t = 0
+        guard result == .success, var current = hit, AXUIElementGetPid(current, &owner) == .success,
+            owner != getpid()
+        else { return nil }
+        guard let target = describe(current, id: hitIDs.upperBound, space: space) else { return (owner, []) }
+        var found = [target]
         for _ in 0..<5 {
-            guard let parent = AXSnapshot.element(current, kAXParentAttribute) else { break }
-            let element = describe(parent, id: -found.count - 1, space: space)
+            guard let parent = AXSnapshot.element(current, kAXParentAttribute),
+                let element = describe(parent, id: hitIDs.upperBound - found.count, space: space)
+            else { break }
             if controlRoles.contains(element.role) { found.append(element) }
             current = parent
         }
-        return found
+        return (owner, found)
+    }
+
+    /// Whether the element or a close ancestor is a terminal built into another app.
+    /// Web pages use "Terminal" as an ordinary label, so browsers pass `matchesNames: false`.
+    static func isInTerminal(_ handle: AXUIElement, matchesNames: Bool) -> Bool {
+        var current = handle
+        for _ in 0..<maxTerminalDepth {
+            AXUIElementSetMessagingTimeout(current, messagingTimeout)
+            var result: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(current, terminalAttributes, [], &result) == .success,
+                let result
+            else { return false }
+            let values = result as [AnyObject]
+            guard values.count >= 6, !["AXWindow", "AXApplication"].contains(values[0] as? String) else { return false }
+            let names = matchesNames ? [values[2], values[3]].compactMap { $0 as? String } : []
+            if isTerminal(
+                roleDescription: values[1] as? String ?? "", names: names, classes: values[4] as? [String] ?? [])
+            {
+                return true
+            }
+            guard CFGetTypeID(values[5]) == AXUIElementGetTypeID() else { return false }
+            current = values[5] as! AXUIElement
+        }
+        return false
+    }
+
+    static func isTerminal(roleDescription: String, names: [String], classes: [String]) -> Bool {
+        if roleDescription.lowercased().contains("terminal") { return true }
+        let isNamed = names.contains { name in
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return name == "terminal" || name.hasPrefix("terminal ") || name.hasPrefix("terminal,")
+        }
+        return isNamed
+            || classes.contains { $0.lowercased().hasPrefix("xterm") || terminalClasses.contains($0.lowercased()) }
     }
 
     static func parse(_ values: [AnyObject]) -> (node: Node, children: [AXUIElement]) {
@@ -206,12 +298,16 @@ struct PilotAXIndex {
     }
 
     private static func read(_ handle: AXUIElement) -> (node: Node, children: [AXUIElement]) {
+        parse(attributeValues(of: handle) ?? [])
+    }
+
+    private static func attributeValues(of handle: AXUIElement) -> [AnyObject]? {
         AXUIElementSetMessagingTimeout(handle, messagingTimeout)
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(handle, attributes, [], &values) == .success, let values else {
-            return (Node(), [])
+            return nil
         }
-        return parse(values as [AnyObject])
+        return values as [AnyObject]
     }
 
     private static func openMenu(from focused: AXUIElement) -> AXUIElement? {

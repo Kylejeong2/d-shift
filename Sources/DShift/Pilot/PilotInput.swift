@@ -141,6 +141,7 @@ enum PilotHands {
     }
 
     static func type(_ text: String) async throws {
+        try validate(text)
         let source = try eventSource()
         for keystroke in keystrokes(for: text) {
             try Task.checkCancellation()
@@ -173,6 +174,19 @@ enum PilotHands {
         up.flags = flags
         post(down)
         post(up)
+    }
+
+    /// A tab moves focus, so whatever follows it needs its own safety check.
+    nonisolated static func validate(_ text: String) throws {
+        if let tab = text.firstIndex(of: "\t"), text.index(after: tab) != text.endIndex {
+            throw PilotError.invalidAction("type cannot continue after a tab. Use a separate action for each field")
+        }
+        // AppKit reads control characters and U+F700 to U+F7FF as keys such as Delete and the arrows.
+        let hasKeyCodes = text.unicodeScalars.contains { scalar in
+            if (0xF700...0xF7FF).contains(scalar.value) { return true }
+            return scalar.properties.generalCategory == .control && scalar != "\t" && !Character(scalar).isNewline
+        }
+        if hasKeyCodes { throw PilotError.invalidAction("type cannot contain control characters. Use key instead") }
     }
 
     nonisolated static func keystrokes(for text: String) -> [Keystroke] {
@@ -218,6 +232,7 @@ enum PilotHands {
     private static let eventFailure = PilotError.invalidAction("macOS could not create the input event")
 
     private static func eventSource() throws -> CGEventSource {
+        try Task.checkCancellation()
         guard AXIsProcessTrusted() else { throw PilotError.missingPermission("Accessibility") }
         guard let source = CGEventSource(stateID: .privateState) else { throw eventFailure }
         // By default macOS ignores the physical mouse and keyboard briefly after a posted event.

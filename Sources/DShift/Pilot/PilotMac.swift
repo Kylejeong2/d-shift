@@ -83,6 +83,7 @@ final class PilotMac: PilotEnvironment {
         case .wait(let milliseconds): try await Task.sleep(for: .milliseconds(milliseconds))
         case .openApp(let name): try await openApp(name)
         case .openURL(let url):
+            try Task.checkCancellation()
             guard NSWorkspace.shared.open(url) else { throw PilotError.invalidAction("the URL could not be opened") }
         case .press(let id): try await press(id, action: action)
         case .setValue(let id, let text): try await setValue(id, text: text, action: action)
@@ -101,10 +102,12 @@ final class PilotMac: PilotEnvironment {
             guard let target = point.map(space.toScreen) ?? center else {
                 throw PilotError.invalidAction("scroll needs x and y")
             }
-            if point == nil { try guardOwner(at: target) }
+            if point == nil { try await guardOwner(at: target) }
+            try Task.checkCancellation()
             willAct?(target)
             try await PilotHands.scroll(at: target, dx: dx, dy: dy)
         case .type(let text):
+            try PilotHands.validate(text)
             try await takeKeyboard()
             _ = try await check(action)
             try await PilotHands.type(text)
@@ -138,19 +141,36 @@ final class PilotMac: PilotEnvironment {
         let handle = try self.handle(id)
         _ = try await check(action)
         let target = try await clickPoint(id, handle: handle)
+        try Task.checkCancellation()
         willAct?(target)
-        let result = await Task.detached(priority: .userInitiated) {
+        let result = try await Self.inBackground {
             AXUIElementSetMessagingTimeout(handle.node, 0.5)
             return AXUIElementPerformAction(handle.node, kAXPressAction as CFString)
-        }.value
+        }
         switch result {
         // Opening a menu or modal dialog blocks the reply, so a timeout usually means the press was delivered.
         case .success, .cannotComplete: return
         case .invalidUIElement: throw PilotError.elementNotFound(id)
         case .apiDisabled: throw PilotError.missingPermission("Accessibility")
         default:
-            try guardOwner(at: target)
+            try await guardOwner(at: target)
             try await PilotHands.click(at: target)
+        }
+    }
+
+    /// Runs blocking accessibility calls off the main actor. Detached tasks ignore their caller's cancellation, so it is
+    /// passed on and checked again right before the work.
+    private nonisolated static func inBackground<Value: Sendable>(
+        _ work: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try work()
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
         }
     }
 
@@ -158,23 +178,23 @@ final class PilotMac: PilotEnvironment {
         let handle = try self.handle(id)
         _ = try await check(action)
         let target = try await clickPoint(id, handle: handle)
+        try Task.checkCancellation()
         willAct?(target)
-        if await Task.detached(priority: .userInitiated, operation: { Self.assign(text, to: handle.node) }).value {
-            return
-        }
-        guard !text.contains(where: \.isNewline) else {
-            throw PilotError.invalidAction("element \(id) cannot be set directly. Focus it and type the text")
+        if try await Self.inBackground({ try Self.assign(text, to: handle.node) }) { return }
+        guard let role = index?.elements[id]?.role, Self.canType(text, into: role) else {
+            throw PilotError.invalidAction("element \(id) cannot be set to this text")
         }
 
         try await takeKeyboard()
-        if !(await focus(handle.node)) {
-            try guardOwner(at: target)
+        if !(try await focus(handle.node)) {
+            try await guardOwner(at: target)
             try await PilotHands.click(at: target)
             try await Task.sleep(for: .milliseconds(8))
-            guard await focus(handle.node) else {
+            guard try await focus(handle.node) else {
                 throw PilotError.invalidAction("element \(id) did not take focus")
             }
         }
+        try Task.checkCancellation()
         try PilotHands.press(PilotKeyCombo("cmd+a"))
         if text.isEmpty {
             try PilotHands.press(PilotKeyCombo("delete"))
@@ -183,7 +203,12 @@ final class PilotMac: PilotEnvironment {
         }
     }
 
-    private nonisolated static func assign(_ text: String, to node: AXUIElement) -> Bool {
+    /// Whether set_value may click an element and type when its value can't be set directly.
+    nonisolated static func canType(_ text: String, into role: String) -> Bool {
+        PilotAXIndex.entryRoles.contains(role) && !text.contains { $0.isNewline || $0 == "\t" }
+    }
+
+    private nonisolated static func assign(_ text: String, to node: AXUIElement) throws -> Bool {
         AXUIElementSetMessagingTimeout(node, 0.5)
         func current() -> CFTypeRef? {
             var value: CFTypeRef?
@@ -191,25 +216,28 @@ final class PilotMac: PilotEnvironment {
         }
         if current() is NSNumber, let number = Double(text) {
             let wanted = NSNumber(value: number)
+            try Task.checkCancellation()
             guard AXUIElementSetAttributeValue(node, kAXValueAttribute as CFString, wanted) == .success,
                 let result = current() as? NSNumber
             else { return false }
             return abs(result.doubleValue - number) < 0.01
         }
+        try Task.checkCancellation()
         guard AXUIElementSetAttributeValue(node, kAXValueAttribute as CFString, text as CFString) == .success else {
             return false
         }
         return current() as? String == text
     }
 
-    private func focus(_ node: AXUIElement) async -> Bool {
+    private func focus(_ node: AXUIElement) async throws -> Bool {
         guard let pid = index?.pid else { return false }
-        return await Task.detached(priority: .userInitiated) {
+        return try await Self.inBackground {
             func isFocused() -> Bool { PilotAXIndex.focusedHandle(pid: pid).map { CFEqual($0, node) } ?? false }
             if isFocused() { return true }
+            try Task.checkCancellation()
             AXUIElementSetAttributeValue(node, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             return isFocused()
-        }.value
+        }
     }
 
     private func handle(_ id: Int) throws -> PilotAXIndex.Handle {
@@ -268,34 +296,54 @@ final class PilotMac: PilotEnvironment {
         let frontPID = target.pid
 
         var id: Int?
-        var hits: [(point: CGPoint, pid: pid_t)] = []
+        var points: [CGPoint] = []
+        var typesText = false
+        var pressesReturn = false
         switch action {
         case .press(let element), .setValue(let element, _): id = element
-        case .click(let point, _, _): hits = [(space.toScreen(point), frontPID)]
-        case .drag(let from, let to): hits = [(space.toScreen(from), frontPID), (space.toScreen(to), frontPID)]
-        case .scroll(let point?, _, _): hits = [(space.toScreen(point), frontPID)]
-        case .type, .key: target = openPrompt() ?? target
+        case .click(let point, _, _): points = [point]
+        case .drag(let from, let to): points = [from, to]
+        case .scroll(let point?, _, _): points = [point]
+        case .type(let text):
+            target = openPrompt() ?? target
+            typesText = true
+            pressesReturn = text.contains(where: \.isNewline)
+        case .key(let keys):
+            target = openPrompt() ?? target
+            let combo = try? PilotKeyCombo(keys)
+            typesText = combo.map { $0.key.count == 1 && !$0.flags.contains(.maskCommand) } ?? false
+            pressesReturn = combo?.key == "return"
         default: break
         }
-        for position in hits.indices {
-            guard let owner = self.owner(at: hits[position].point) else { continue }
-            hits[position].pid = owner.pid
-            if !target.isBlocked { target = owner }
+        var hits: [PilotElement] = []
+        for point in points {
+            let found = await hit(at: space.toScreen(point), space: space)
+            hits = found.elements
+            if !target.isBlocked, let owner = found.owner { target = owner }
         }
 
         let elementID = id
         let handle = elementID.flatMap { index?.handles[$0]?.node }
-        let points = target.isBlocked ? [] : hits
+        let needsTerminalCheck =
+            switch action {
+            case .type, .key, .setValue: true
+            default: false
+            }
+        let matchesNames = !PilotPolicy.isBrowser(bundleID: target.bundleID, name: target.name)
         let titlePID = target.pid
+        let (retries, findsDefaultButton) = (typesText, pressesReturn)
         let probe = await Task.detached(priority: .userInitiated) {
-            (
+            let focused = await PilotAXIndex.focused(pid: frontPID, space: space, retries: retries)
+            let typed = needsTerminalCheck ? handle ?? focused?.handle : nil
+            return (
                 title: PilotAXIndex.windowTitle(pid: titlePID),
-                focused: PilotAXIndex.focusedHandle(pid: frontPID)
-                    .map { PilotAXIndex.describe($0, id: 0, space: space) },
-                hits: points.last.map { PilotAXIndex.hitTest(pid: $0.pid, at: $0.point, space: space) } ?? [],
+                focused: focused?.element,
                 element: handle.flatMap { node in
-                    elementID.map { PilotAXIndex.describe(node, id: $0, space: space) }
-                }
+                    elementID.flatMap { PilotAXIndex.describe(node, id: $0, space: space) }
+                },
+                defaultButton: findsDefaultButton
+                    ? PilotAXIndex.defaultButton(pid: frontPID, focused: focused?.handle, space: space) : nil,
+                isTerminal: typed.map { PilotAXIndex.isInTerminal($0, matchesNames: matchesNames) } ?? false
             )
         }.value
 
@@ -303,12 +351,43 @@ final class PilotMac: PilotEnvironment {
         live.bundleID = target.bundleID
         live.windowTitle = probe.title
         live.focusedElement = probe.focused
-        for hit in probe.hits { live.elements[hit.id] = hit }
-        if let element = probe.element, !element.label.isEmpty { live.elements[element.id] = element }
+        for hit in hits { live.elements[hit.id] = hit }
+        if let element = probe.element {
+            let known = live.elements[element.id]
+            live.elements[element.id] = PilotElement(
+                id: element.id, role: element.role, label: element.label.isEmpty ? known?.label ?? "" : element.label,
+                frame: element.frame, isSecure: element.isSecure)
+        }
+        live.elements[PilotAXIndex.defaultButtonID] = probe.defaultButton
+        if probe.isTerminal {
+            live.elements[PilotAXIndex.terminalID] = PilotElement(
+                id: PilotAXIndex.terminalID, role: "AXGroup", label: "Terminal", frame: .zero)
+        }
         return live
     }
 
-    private func owner(at point: CGPoint) -> Owner? {
+    /// What a pointer event at a screen point reaches. The owner is nil for floating system UI such as the Dock, menu
+    /// extras and notifications, which the front app's rules cover together with the returned elements.
+    private func hit(at point: CGPoint, space: PilotSpace) async -> (owner: Owner?, elements: [PilotElement]) {
+        let windows = Self.windows().filter { $0.frame.contains(point) }
+        let below = owner(at: point, in: windows)
+        if let below, below.isBlocked { return (below, []) }
+        let fallbackPID = below?.pid ?? targetApp()?.processIdentifier
+        let found = await Task.detached(priority: .userInitiated) {
+            PilotAXIndex.hitTest(at: point, space: space)
+                ?? fallbackPID.flatMap { PilotAXIndex.hitTest(pid: $0, at: point, space: space) }
+        }.value
+        guard let found else { return (below, []) }
+
+        let app = NSRunningApplication(processIdentifier: found.pid)
+        let layers = windows.filter { $0.pid == found.pid }.map(\.layer)
+        let reached = Owner(pid: found.pid, name: app?.localizedName ?? "", bundleID: app?.bundleIdentifier ?? "")
+        if reached.isBlocked || layers.contains(0) { return (reached, found.elements) }
+        // Safari pages and open panels report a helper process without windows, so the window below names the app.
+        return (layers.isEmpty ? below : nil, found.elements)
+    }
+
+    private func owner(at point: CGPoint, in windows: [ScreenWindow]) -> Owner? {
         let ownPID = getpid()
         let screenHeight = CGDisplayBounds(CGMainDisplayID()).height
         let flipped = CGPoint(x: point.x, y: screenHeight - point.y)
@@ -317,15 +396,15 @@ final class PilotMac: PilotEnvironment {
         }
         if hitsOwnWindow { return Owner(pid: ownPID, name: "D-Shift", bundleID: "com.kylejeong2.dshift") }
 
-        for window in Self.windows() where window.pid != ownPID && window.frame.contains(point) {
+        for window in windows where window.pid != ownPID {
             let owner = Self.owner(of: window)
             if window.layer == 0 || owner.isBlocked { return owner }
         }
         return nil
     }
 
-    private func guardOwner(at point: CGPoint) throws {
-        guard let owner = self.owner(at: point), owner.isBlocked else { return }
+    private func guardOwner(at point: CGPoint) async throws {
+        guard let owner = await hit(at: point, space: PilotSpace()).owner, owner.isBlocked else { return }
         throw PilotError.blocked("Pilot never operates \(owner.name).")
     }
 
@@ -371,6 +450,7 @@ final class PilotMac: PilotEnvironment {
                 && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
         }
         if isReady() { return }
+        try Task.checkCancellation()
         app.activate()
         let deadline = ContinuousClock.now + .milliseconds(500)
         while !isReady() {
@@ -394,6 +474,7 @@ final class PilotMac: PilotEnvironment {
 
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        try Task.checkCancellation()
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         let deadline = ContinuousClock.now + .seconds(2)
         while NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier,

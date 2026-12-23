@@ -25,11 +25,14 @@ enum PilotPolicy {
     private static let passwordManagers = AppGroup(
         names: [
             "1password", "1password 7", "1password 8", "bitwarden", "dashlane", "lastpass", "keychain access",
-            "passwords",
+            "passwords", "keepassxc", "keepassx", "keepassium", "macpass", "proton pass", "enpass", "nordpass",
+            "keeper", "keeper password manager", "strongbox", "strongbox pro",
         ],
         bundlePrefixes: [
             "com.1password.", "com.agilebits.", "com.bitwarden.", "com.dashlane.", "com.lastpass.",
-            "com.apple.keychainaccess", "com.apple.passwords",
+            "com.apple.keychainaccess", "com.apple.passwords", "org.keepassxc.", "com.keepassium.",
+            "com.hicknhack.macpass", "me.proton.pass", "in.sinew.enpass", "com.nordpass.", "com.nordsec.nordpass",
+            "com.callpod.keeper", "com.keepersecurity.", "com.markmcguill.strongbox",
         ])
     private static let ownApp = AppGroup(names: ["d-shift", "dshift"], bundlePrefixes: ["com.kylejeong2.dshift"])
     private static let systemPrompts = AppGroup(
@@ -68,9 +71,33 @@ enum PilotPolicy {
     private static let consequentialWords: Set<String> = [
         "send", "post", "publish", "submit", "delete", "erase", "trash", "remove", "empty", "buy", "pay", "purchase",
         "order", "checkout", "transfer", "confirm", "install", "unsubscribe", "share", "discard", "overwrite", "donate",
-        "subscribe", "reset", "deploy", "merge",
+        "subscribe", "reset", "deploy", "merge", "bin", "reply", "comment", "tweet", "logout",
+        "senden", "sende", "absenden", "abschicken", "verschicken", "löschen", "lösche", "papierkorb", "kaufen",
+        "bestellen", "bezahlen", "zahlen", "veröffentlichen",
+        "envoyer", "envoyez", "envoie", "supprimer", "supprimez", "effacer", "corbeille", "acheter", "achetez", "payer",
+        "payez", "publier", "publiez",
+        "enviar", "envía", "envia", "envie", "eliminar", "elimina", "borrar", "suprimir", "papelera", "comprar",
+        "pagar", "publicar",
+        "excluir", "apagar", "lixo", "lixeira",
+        "invia", "inviare", "eliminare", "cancella", "cancellare", "cestino", "acquista", "acquistare", "compra",
+        "comprare", "paga", "pagare", "pubblica", "pubblicare",
+        "verzenden", "verzend", "versturen", "verstuur", "verwijderen", "verwijder", "prullenmand", "prullenbak",
+        "kopen", "koop", "betalen", "betaal", "publiceren", "publiceer",
+    ]
+    private static let consequentialPairs: Set<String> = ["sign out", "log out"]
+    private static let consequentialPhrases = [
+        "送信", "削除", "ゴミ箱", "購入", "支払", "公開", "投稿",
+        "发送", "删除", "废纸篓", "购买", "付款", "支付", "发布",
+        "傳送", "刪除", "垃圾桶", "購買", "發佈", "發布",
+        "보내기", "전송", "삭제", "휴지통", "구매", "구입", "결제", "지불", "게시",
+    ]
+    private static let passivePhrases = [
+        "送信済", "削除済", "購入済", "支払済", "公開済", "投稿済", "非公開",
+        "已发送", "已删除", "已购买", "已付款", "已支付", "已发布", "已傳送", "已刪除", "已購買", "已發佈", "已發布",
+        "내보내기", "게시물",
     ]
     private static let maxPassiveWords = 5
+    private static let maxPassiveCharacters = 20
     private static let keysAllowedInSecureFields: Set<String> = ["tab", "return", "escape", "left", "right"]
 
     static func verdict(for action: PilotAction, in observation: PilotObservation) -> PilotVerdict {
@@ -97,17 +124,12 @@ enum PilotPolicy {
             return pointerVerdict(
                 targets(at: end, in: observation), verb: "Drop onto", app: app, observation: observation)
         case .setValue(let id, _):
-            return observation.elements[id]?.isSecure == true ? .block(secureReason) : .allow
+            guard let element = observation.elements[id] else { return .allow }
+            if element.isSecure { return .block(secureReason) }
+            if isInTerminal(observation) { return .block(terminalReason) }
+            return pointerVerdict([element], verb: "Change", app: app, observation: observation)
         case .type(let text):
-            if observation.focusedElement?.isSecure == true { return .block(secureReason) }
-            let hasNewline = text.contains(where: \.isNewline)
-            if hasNewline, let reason = returnReason(in: observation, app: app) {
-                return .confirm("Type a new line in \(app), which may \(reason)")
-            }
-            if hasNewline || text.contains(" "), let focused = observation.focusedElement, isConsequential(focused) {
-                return .confirm("Press \(name(of: focused)) in \(app)")
-            }
-            return .allow
+            return typeVerdict(text, app: app, observation: observation)
         case .key(let keys):
             guard let combo = try? PilotKeyCombo(keys) else { return .allow }
             return keyVerdict(combo, app: app, observation: observation)
@@ -128,24 +150,41 @@ enum PilotPolicy {
         systemPrompts.contains(bundleID: bundleID, name: name)
     }
 
-    static func isConsequential(_ element: PilotElement) -> Bool {
-        let role = "AX" + role(of: element)
-        if PilotAXIndex.entryRoles.contains(role) { return false }
-        let words = element.label.lowercased().split { !$0.isLetter }
-        if !PilotAXIndex.controlRoles.contains(role), words.count > maxPassiveWords { return false }
-        return words.contains { consequentialWords.contains(String($0)) }
-            || zip(words, words.dropFirst()).contains { $0 == "sign" && $1 == "out" }
+    static func isBrowser(bundleID: String, name: String = "") -> Bool {
+        browsers.contains(bundleID: bundleID, name: name)
     }
 
+    static func isConsequential(_ element: PilotElement) -> Bool {
+        if isTextEntry(element) { return false }
+        let isControl = PilotAXIndex.controlRoles.contains("AX" + role(of: element))
+        let label = element.label.lowercased()
+        let words = label.split { !$0.isLetter }
+        if isControl || words.count <= maxPassiveWords {
+            if words.contains(where: { consequentialWords.contains(String($0)) }) { return true }
+            if zip(words, words.dropFirst()).contains(where: { consequentialPairs.contains("\($0) \($1)") }) {
+                return true
+            }
+        }
+        // Chinese and Japanese labels have no spaces, so length stands in for the word count.
+        guard isControl || label.count <= maxPassiveCharacters else { return false }
+        let active = passivePhrases.reduce(label) { $0.replacingOccurrences(of: $1, with: " ") }
+        return consequentialPhrases.contains { active.contains($0) }
+    }
+
+    /// What a pointer event reaches: the live hit test first, then the best match in the last observation.
     static func targets(at point: CGPoint, in observation: PilotObservation) -> [PilotElement] {
-        let containing = observation.elements.values.filter { $0.frame.contains(point) }
+        let hits = observation.elements.values.filter { PilotAXIndex.hitIDs.contains($0.id) }.sorted { $0.id > $1.id }
+        let containing = observation.elements.values.filter { $0.id >= 0 && $0.frame.contains(point) }
             .sorted { ($0.frame.width * $0.frame.height, $1.id) < ($1.frame.width * $1.frame.height, $0.id) }
-        guard let smallest = containing.first else { return [] }
+        guard let smallest = containing.first else { return hits }
         let control = containing.first { PilotAXIndex.controlRoles.contains("AX" + role(of: $0)) }
-        return control == nil || control == smallest ? [smallest] : [smallest, control].compactMap { $0 }
+        return hits + (control == nil || control == smallest ? [smallest] : [smallest, control].compactMap { $0 })
     }
 
     private static let secureReason = "Pilot never types into password fields."
+    private static let terminalReason = "Pilot never types into terminals."
+    private static let unknownFocusReason =
+        "Pilot can't tell which field has keyboard focus, so it won't type. Click the field, then try again."
 
     private static func normalized(_ name: String) -> String {
         let last = name.split(separator: "/").last.map(String.init) ?? name
@@ -186,8 +225,38 @@ enum PilotPolicy {
         {
             return .block("Pilot never opens privacy and security settings.")
         }
-        guard let element = elements.first(where: isConsequential) else { return .allow }
-        return .confirm("\(verb) \(name(of: element)) in \(app)")
+        guard let name = consequentialName(among: elements, in: observation) else { return .allow }
+        return .confirm("\(verb) \(name) in \(app)")
+    }
+
+    private static func consequentialName(
+        among elements: [PilotElement], in observation: PilotObservation
+    ) -> String? {
+        if let element = elements.first(where: isConsequential) { return name(of: element) }
+        guard messaging.contains(bundleID: observation.bundleID, name: observation.appName) else { return nil }
+        let hasUnlabeledButton = elements.contains { button in
+            role(of: button) == "Button" && button.label.isEmpty
+                && !elements.contains { !$0.label.isEmpty && button.frame.contains($0.frame) }
+        }
+        return hasUnlabeledButton ? "an unlabeled button" : nil
+    }
+
+    private static func typeVerdict(_ text: String, app: String, observation: PilotObservation) -> PilotVerdict {
+        do { try PilotHands.validate(text) } catch { return .block(error.localizedDescription) }
+        guard let focused = observation.focusedElement else { return .block(unknownFocusReason) }
+        if focused.isSecure { return .block(secureReason) }
+        if isInTerminal(observation) { return .block(terminalReason) }
+
+        let newline = text.firstIndex(where: \.isNewline)
+        let reason = newline == nil ? nil : returnReason(in: observation)
+        if let newline, text.index(after: newline) != text.endIndex, reason != nil || role(of: focused) != "TextArea" {
+            return .block("A new line here may submit or move focus. Type one line per action.")
+        }
+        if let reason { return .confirm("Type a new line in \(app), which may \(reason)") }
+        if newline != nil || text.contains(" "), let name = consequentialName(among: [focused], in: observation) {
+            return .confirm("Press \(name) in \(app)")
+        }
+        return .allow
     }
 
     private static func keyVerdict(
@@ -197,6 +266,12 @@ enum PilotPolicy {
             return .block(secureReason)
         }
         let command = combo.flags.contains(.maskCommand)
+        let isCharacter = combo.key.count == 1
+        if isInTerminal(observation) {
+            let types = command ? combo.key == "v" : isCharacter || combo.key == "space"
+            if types || combo.key == "return" { return .block(terminalReason) }
+        }
+        if observation.focusedElement == nil, isCharacter, !command { return .block(unknownFocusReason) }
         if command {
             switch combo.key {
             case "delete", "forwarddelete":
@@ -211,21 +286,40 @@ enum PilotPolicy {
             default: return .allow
             }
         }
-        if combo.key == "return", let reason = returnReason(in: observation, app: app) {
+        if ["delete", "forwarddelete"].contains(combo.key), observation.focusedElement.map(isTextEntry) != true {
+            return .confirm("Press Delete in \(app), which may delete the selected items")
+        }
+        if combo.key == "return", let reason = returnReason(in: observation) {
             return .confirm("Press Return in \(app), which may \(reason)")
         }
-        if ["return", "space"].contains(combo.key), let focused = observation.focusedElement, isConsequential(focused) {
-            return .confirm("Press \(name(of: focused)) in \(app)")
+        if ["return", "space"].contains(combo.key), let focused = observation.focusedElement,
+            let name = consequentialName(among: [focused], in: observation)
+        {
+            return .confirm("Press \(name) in \(app)")
         }
         return .allow
     }
 
-    private static func returnReason(in observation: PilotObservation, app: String) -> String? {
+    private static func isInTerminal(_ observation: PilotObservation) -> Bool {
+        observation.elements[PilotAXIndex.terminalID] != nil
+    }
+
+    private static func isTextEntry(_ element: PilotElement) -> Bool {
+        PilotAXIndex.entryRoles.contains("AX" + role(of: element))
+    }
+
+    private static func returnReason(in observation: PilotObservation) -> String? {
         if messaging.contains(bundleID: observation.bundleID, name: observation.appName) { return "send the message" }
         if browsers.contains(bundleID: observation.bundleID, name: observation.appName),
             let focused = observation.focusedElement, role(of: focused) == "TextArea"
         {
             return "send or submit the text"
+        }
+        // Return adds a line in a multi-line field and presses the window's default button everywhere else.
+        if observation.focusedElement.map(role) != "TextArea",
+            let button = observation.elements[PilotAXIndex.defaultButtonID], isConsequential(button)
+        {
+            return "press \(name(of: button))"
         }
         return nil
     }
