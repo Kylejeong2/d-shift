@@ -1,0 +1,98 @@
+# Pilot mode: product requirements and plan
+
+Status: in development. Research date: December 22, 2026.
+
+Pilot mode lets you tell D-Shift what to do, by voice or text, and watch it operate your Mac in real time. The target is feature and speed parity with [OpenAI Skydive](https://openai.com/blog/meet-skydive).
+
+## What Skydive does
+
+Speed figures are OpenAI's own. No independent reproduction was found.
+
+| Area | Skydive |
+|---|---|
+| Input | Text or voice, switchable in one session. Voice goes into the model as audio tokens |
+| Perception | Continuous video of the whole desktop, including while it acts |
+| Model | GPT-6.1 Terra, [per MacStories](https://www.macstories.net/stories/openais-skydive-redefines-computer-use-again/) |
+| Actions | Click, type, scroll and move between apps. No pinch or zoom |
+| Output | On-screen text, drawings and annotations |
+| Control | Your mouse always wins. Stop button, Esc twice, or the start shortcut |
+| Review | Pauses before actions such as sending a message or permanently deleting files |
+| Reaction speed | 17x (Default) and 26x (Fastest) against GPT-6.1 Terra in the older computer-use feature |
+| Task speed | About 2 minutes per OSWorld 2.1 task against 11, at similar accuracy |
+| Access | macOS and Windows. Pro outside the EEA, UK and Switzerland, and Business Premium. Fastest needs Pro 500 |
+
+OpenAI publishes no frame rate, no latency in milliseconds and no API for Skydive. Pilot mode therefore cannot copy its continuous video-to-action model, and parity on speed has to be measured rather than claimed.
+
+## Model choice
+
+| Option | Use in Pilot mode | Reason |
+|---|---|---|
+| GPT-6.2 Sol, Ultrafast | Default | Image input, computer use and OpenAI's fastest tier. $6 in and $30 out per million tokens until February 28, 2027, then $12 and $60 |
+| GPT-6.1 Sol, Ultrafast | Automatic fallback | Ultrafast is open to every API user. $12 and $60 |
+| GPT-6.1 Terra, Fast | Selectable | Skydive's model. Supports no reasoning at all, which cuts time to first action. No Ultrafast tier. $2 and $10 |
+| DeepSeek V4.1 Flash | Selectable, open weights | Takes images and speaks the Responses API. No WebSocket mode, so each step resends history |
+| Any Responses-compatible server | Configurable | Lets Fireworks, a self-hosted model or another provider be measured |
+| GPT-Live-1.2 | Not used for control | Takes live video, but downsamples frames, can misread small text, and hands actions to another model, which adds a hop |
+| Claude fast mode | Not used for control | Up to 2.5x output speed. The sidebar chat stays on Claude |
+| Gemma 4 31B on Cerebras | Later | About 1,850 tokens per second with image input, in limited preview when announced |
+
+Voice uses `gpt-live-transcribe`, which streams text while you speak at $0.017 per minute.
+
+Sources: OpenAI [Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode.md), [WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode.md), [steering](https://developers.openai.com/api/docs/guides/steering.md) and [pricing](https://developers.openai.com/api/docs/pricing.md); [DeepSeek Responses API](https://api-docs.deepseek.com/guides/responses_api); [Claude fast mode](https://platform.claude.com/docs/en/build-with-claude/fast-mode); [Cerebras](https://www.cerebras.ai/blog/gemma-4-on-cerebras-the-fastest-inference-is-now-multimodal).
+
+## How it gets fast
+
+1. **One warm connection.** Opening the panel opens a WebSocket and preloads instructions and tools with `generate: false`. Later steps send only new input.
+2. **Act while the model is still writing.** Each action runs as soon as its JSON object closes, before the rest of the batch arrives.
+3. **Batches.** One model step can carry a full sequence such as focus, type, press.
+4. **Accessibility first.** Elements carry IDs, so most presses need no pixel guessing. Screenshots go along when the tree is thin or the model asks to look.
+5. **Frames already in memory.** A running capture stream keeps the latest frame, so a screenshot costs an encode instead of a capture.
+6. **Settle on change, not on a timer.** After a batch, Pilot waits for the screen to go quiet, with a short cap.
+7. **Steer without restarting.** New speech or text joins the running response.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| P1 | Double-tap Option opens Pilot. The same shortcut, the stop button, or Esc twice stops it |
+| P2 | Type or speak, and switch between them during a run |
+| P3 | Press, click, drag, scroll, type, use shortcuts, open apps and URLs across apps |
+| P4 | Actions start before the model finishes its response |
+| P5 | New instructions steer a running task |
+| P6 | Moving the mouse, clicking or typing pauses Pilot at once. It continues only when asked |
+| P7 | Sending, deleting, buying and similar actions wait for explicit approval. No answer means no |
+| P8 | Terminals, password managers, D-Shift itself, secure fields and system permission prompts are never operated |
+| P9 | A visible agent cursor, status, circles, boxes, arrows and text appear on screen and stay out of captures |
+| P10 | Fastest, Terra and open-model options can be selected |
+| P11 | Every run reports time to first action, step latency, tokens and estimated cost |
+| P12 | Screenshots and audio are never written to disk |
+
+## Speed targets
+
+| Measure | Target |
+|---|---|
+| Harness overhead from an action closing in the stream to its execution | under 10 ms at the median |
+| Latest frame to encoded JPEG | under 40 ms at the median |
+| Instruction to first action, warm, GPT-6.2 Sol Ultrafast | under 1 s at the median |
+| Step to step on a responsive app | under 1.5 s at the median |
+
+The first two are checked without a model. The last two need an API key and are measured with `DShift --pilot-bench`.
+
+## Known differences from Skydive
+
+- Perception is a fresh observation per step, not video tokens during generation. Fast games and motion will favor Skydive.
+- Speech is transcribed first, so tone and non-speech sounds are lost.
+- Safety relies on local rules and approval. There is no second model reviewing actions.
+- macOS only.
+
+## Build plan
+
+| Part | Contents |
+|---|---|
+| Contracts | `PilotTypes.swift` |
+| Model link | WebSocket and HTTP transports, model profiles, streaming action parser |
+| Hands and eyes | Accessibility index, capture stream, input events, safety policy |
+| Voice | Microphone capture, speech detection, live transcription |
+| Interface | Shortcut, panel, agent cursor, annotations, takeover detection |
+| Session | Run loop, approval, steering, metrics, integration with the app |
+| Proof | Unit tests, a scripted model server and a real app window driven on a disposable macOS runner, then live benchmarks |
