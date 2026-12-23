@@ -78,11 +78,6 @@ struct ConfigAndMemoryCacheTests {
         #expect(!first.contains("scratch.txt"))
 
         try TestFS.writeUTF8("# Zoe\n", to: TestFS.child("zoe.md", in: peopleDir))
-        let cached = Memory.overview(in: dir)
-        #expect(cached == first)
-        #expect(!cached.contains("people/zoe.md"))
-
-        Memory.invalidateCache()
         let refreshed = Memory.overview(in: dir)
         #expect(refreshed.contains("people/zoe.md"))
 

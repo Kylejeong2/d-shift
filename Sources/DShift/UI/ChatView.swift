@@ -8,6 +8,10 @@ enum Theme {
     static let stroke = Color.white.opacity(0.1)
 }
 
+enum WebLink {
+    static func isSafe(_ url: URL) -> Bool { ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") }
+}
+
 struct SidebarView: View {
     @ObservedObject var store: ChatStore
     @ObservedObject var apiKeys = APIKeyStore.shared
@@ -26,6 +30,8 @@ struct SidebarView: View {
             }
         }
         .background { TextZoomShortcuts() }
+        // Replies can contain links written by whatever page the model read; file: and app links could launch things.
+        .environment(\.openURL, OpenURLAction { WebLink.isSafe($0) ? .systemAction : .discarded })
         // Clicking anywhere that isn't a control puts the cursor in the input. Child buttons and tabs win over this.
         .contentShape(Rectangle())
         .onTapGesture { store.selected.focusRequest += 1 }

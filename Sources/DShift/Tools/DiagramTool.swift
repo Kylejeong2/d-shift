@@ -42,6 +42,10 @@ final class DiagramRenderer: NSObject, WKNavigationDelegate {
     static let shared = DiagramRenderer()
 
     private static let maxWidth: CGFloat = 1400
+    private static let maxHeight: CGFloat = 8000
+    private static let baseURL = URL(string: "https://cdn.jsdelivr.net/")!
+    /// An exact version, so a new Mermaid release can't change what runs here.
+    private static let library = "https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/"
 
     private let webView: WKWebView
     private let window: NSWindow
@@ -60,7 +64,7 @@ final class DiagramRenderer: NSObject, WKNavigationDelegate {
         super.init()
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
-        webView.loadHTMLString(Self.page, baseURL: URL(string: "https://cdn.jsdelivr.net/"))
+        webView.loadHTMLString(Self.page, baseURL: Self.baseURL)
     }
 
     /// JPEG of the rendered diagram.
@@ -79,8 +83,8 @@ final class DiagramRenderer: NSObject, WKNavigationDelegate {
         if let error = size["error"] as? String {
             throw ToolError.failed("Mermaid error: \(error)")
         }
-        let rect = NSRect(x: 0, y: 0, width: min(width, Self.maxWidth), height: height)
-        webView.setFrameSize(NSSize(width: Self.maxWidth, height: max(height, 1)))
+        let rect = NSRect(x: 0, y: 0, width: min(width, Self.maxWidth), height: min(max(height, 1), Self.maxHeight))
+        webView.setFrameSize(NSSize(width: Self.maxWidth, height: rect.height))
         window.setContentSize(webView.frame.size)
         let configuration = WKSnapshotConfiguration()
         configuration.rect = rect
@@ -97,6 +101,16 @@ final class DiagramRenderer: NSObject, WKNavigationDelegate {
     private func waitForLoad() async throws {
         if isLoaded { return }
         try await withCheckedThrowingContinuation { loadWaiters.append($0) }
+    }
+
+    /// Only the renderer page itself may load; a link in a diagram can't navigate the view somewhere else.
+    nonisolated func webView(
+        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            decisionHandler(navigationAction.request.url == Self.baseURL ? .allow : .cancel)
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -122,33 +136,36 @@ final class DiagramRenderer: NSObject, WKNavigationDelegate {
         loadWaiters = []
     }
 
-    /// Dark theme to match the sidebar. `renderDiagram` waits for Mermaid's module to load, renders, and returns
-    /// the SVG's size, or `{error}` with Mermaid's parse message.
+    /// Dark theme to match the sidebar. `renderDiagram` loads Mermaid on first use, renders, and returns the SVG's size,
+    /// or `{error}` with Mermaid's parse message or the reason it couldn't load. A failed load is retried next time.
+    /// Diagram source can name image and CSS URLs, so the policy blocks everything but Mermaid's own scripts.
     private static let page = """
         <!doctype html><html><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' \(library); \
+        style-src 'unsafe-inline'; img-src data:; font-src data:">
         <style>
           html, body { margin: 0; background: transparent; }
           #out { display: inline-block; padding: 16px; background: #1e1e22; }
           #out svg { display: block; max-width: \(Int(maxWidth) - 32)px; height: auto; }
         </style>
-        <script type="module">
-          import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
-          mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict",
-            fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif",
-            flowchart: { htmlLabels: true, curve: "basis" } });
-          window.mermaid = mermaid;
-          window.mermaidReady?.();
-        </script>
         <script>
-          const ready = new Promise(resolve => {
-            if (window.mermaid) resolve(); else window.mermaidReady = resolve;
-          });
+          const withTimeout = (work, seconds, what) => Promise.race([
+            work,
+            new Promise((_, reject) => setTimeout(() => reject(new Error(what + " timed out")), seconds * 1000)),
+          ]);
+          let loading = null;
+          const loadMermaid = () => loading ??= import("\(library)mermaid.esm.min.mjs").then(({ default: mermaid }) => {
+            mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict",
+              fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif",
+              flowchart: { htmlLabels: true, curve: "basis" } });
+            return mermaid;
+          }).catch(error => { loading = null; throw error; });
           let counter = 0;
           window.renderDiagram = async (source) => {
-            await ready;
             const out = document.getElementById("out");
             try {
-              const { svg } = await window.mermaid.render("d" + (counter++), source);
+              const mermaid = await withTimeout(loadMermaid(), 20, "Loading Mermaid");
+              const { svg } = await withTimeout(mermaid.render("d" + (counter++), source), 20, "Rendering");
               out.innerHTML = svg;
             } catch (e) {
               out.innerHTML = "";

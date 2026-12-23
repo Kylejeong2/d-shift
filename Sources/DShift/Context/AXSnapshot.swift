@@ -15,6 +15,10 @@ enum AXSnapshot {
     private static let maxOutputChars = 60_000
     private static let maxValueChars = 500
     private static let maxDepth = 40
+    /// Position of `kAXValueAttribute` in the attribute lists below.
+    private static let valueIndex = 2
+    /// Far beyond any display. Apps report their own frames, and converting a huge or NaN one to Int would crash.
+    private static let maxCoordinate: CGFloat = 1_000_000
     /// Busy Electron apps can answer each attribute read slowly, so the whole walk gets a time budget.
     private static let timeBudget: TimeInterval = 1.5
     private static let structuralRoles: Set<String> = [
@@ -28,6 +32,7 @@ enum AXSnapshot {
             kAXDescriptionAttribute,
             kAXPlaceholderValueAttribute,
             kAXChildrenAttribute,
+            kAXSubroleAttribute,
         ] as CFArray
     private static let frameAttributes: CFArray =
         [
@@ -39,6 +44,7 @@ enum AXSnapshot {
             kAXChildrenAttribute,
             kAXPositionAttribute,
             kAXSizeAttribute,
+            kAXSubroleAttribute,
         ] as CFArray
     private static let geometryAttributes: CFArray =
         [
@@ -71,7 +77,9 @@ enum AXSnapshot {
 
         var tree = walker.lines.joined(separator: "\n")
         if walker.truncated { tree += "\n(truncated)" }
-        if let focused = walker.focused, let selection = string(focused, kAXSelectedTextAttribute), !selection.isEmpty {
+        if let focused = walker.focused, string(focused, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+            let selection = string(focused, kAXSelectedTextAttribute), !selection.isEmpty
+        {
             tree += "\n\nSelected text:\n\(selection.prefix(maxValueChars * 4))"
         }
         return ScreenContext(
@@ -150,7 +158,9 @@ enum AXSnapshot {
         let role = stringValue(at: 0) ?? "AXUnknown"
         var texts: [String] = []
         texts.reserveCapacity(4)
-        for index in 1...4 {
+        // Apps are supposed to mask password fields themselves, but not all do.
+        let isSecure = stringValue(at: includeFrames ? 8 : 6) == kAXSecureTextFieldSubrole
+        for index in 1...4 where !(isSecure && index == valueIndex) {
             if let raw = stringValue(at: index) {
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
@@ -221,7 +231,8 @@ enum AXSnapshot {
         var extent = CGSize.zero
         guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
             AXValueGetValue(size as! AXValue, .cgSize, &extent),
-            extent.width > 0, extent.height > 0
+            extent.width > 0, extent.height > 0,
+            [origin.x, origin.y, extent.width, extent.height].allSatisfy({ abs($0) < maxCoordinate })
         else { return nil }
         return CGRect(origin: origin, size: extent)
     }
