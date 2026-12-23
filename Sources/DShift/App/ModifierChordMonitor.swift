@@ -19,7 +19,7 @@ final class ModifierChordMonitor {
         monitor = EventMonitor(matching: [.flagsChanged, .keyDown]) { [weak self] in self?.handle($0) }
     }
 
-    private func handle(_ event: NSEvent) {
+    func handle(_ event: NSEvent) {
         // Any real key press means a shortcut like Ctrl+Shift+Tab, not a tap of the chord.
         guard event.type == .flagsChanged else {
             if chordStartedAt != nil { cancel() }

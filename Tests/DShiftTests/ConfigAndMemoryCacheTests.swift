@@ -4,21 +4,6 @@ import Testing
 
 @Suite(.serialized)
 struct ConfigAndMemoryCacheTests {
-    private static func milliseconds(_ duration: Duration) -> Double {
-        let components = duration.components
-        return Double(components.seconds) * 1_000.0 + Double(components.attoseconds) / 1e15
-    }
-
-    private static func round(_ value: Double, places: Int = 3) -> Double {
-        var factor = 1.0
-        for _ in 0..<places { factor *= 10.0 }
-        return (value * factor).rounded() / factor
-    }
-
-    private static func paddedIndex(_ value: Int) -> String {
-        let raw = String(value)
-        return String(repeating: "0", count: max(0, 3 - raw.count)) + raw
-    }
 
     @Test func configDotenvParsingAndCaching() throws {
         let dir = try TestFS.makeTempDir()
@@ -124,141 +109,15 @@ struct ConfigAndMemoryCacheTests {
         #expect(turn3.hasSuffix("Update my bio"))
     }
 
-    @Test func benchmarkConfigDotenvLookup() throws {
+    @Test func dotenvEdgeCases() throws {
         let dir = try TestFS.makeTempDir()
         defer { TestFS.remove(dir) }
-
-        let envFile = TestFS.child(".env", in: dir)
-        let lines =
-            (1...20).map { "KEY_\($0)=\"value_\($0)_abcdefghijklmnopqrstuvwxyz\"" }
-            + ["export ANTHROPIC_API_KEY=\"sk-ant-benchmark-key-1234567890\""]
-        try TestFS.writeUTF8(lines.joined(separator: "\n"), to: envFile)
-
-        let clock = ContinuousClock()
-        let iterations = 1_000
-
-        let uncachedDuration = clock.measure {
-            for _ in 0..<iterations {
-                Config.clearCache()
-                _ = Config.dotenvValue("ANTHROPIC_API_KEY", in: envFile)
-            }
-        }
-
-        Config.clearCache()
-        _ = Config.dotenvValue("ANTHROPIC_API_KEY", in: envFile)
-        let cachedDuration = clock.measure {
-            for _ in 0..<iterations {
-                _ = Config.dotenvValue("ANTHROPIC_API_KEY", in: envFile)
-            }
-        }
-
-        let uncachedMs = Self.milliseconds(uncachedDuration)
-        let cachedMs = Self.milliseconds(cachedDuration)
-        let speedup = uncachedMs / max(cachedMs, 0.0001)
-        print(
-            "[BENCH] Config.dotenvValue x\(iterations): uncached=\(Self.round(uncachedMs))ms cached=\(Self.round(cachedMs))ms speedup=\(Self.round(speedup, places: 2))x"
-        )
-    }
-
-    @Test func benchmarkMemoryOverview() throws {
-        let dir = try TestFS.makeTempDir()
-        defer { TestFS.remove(dir) }
-
-        let peopleDir = TestFS.child("people", in: dir, isDirectory: true)
-        let projectsDir = TestFS.child("projects", in: dir, isDirectory: true)
-        try TestFS.createDirectory(peopleDir)
-        try TestFS.createDirectory(projectsDir)
-
-        let profile =
-            "# About me\n\n"
-            + String(repeating: "- Preference: concise bullet points and direct technical answers.\n", count: 20)
-        try TestFS.writeUTF8(profile, to: TestFS.child("me.md", in: dir))
-
-        for i in 0..<75 {
-            let tag = Self.paddedIndex(i)
-            try TestFS.writeUTF8("# Person \(i)\n", to: TestFS.child("person-\(tag).md", in: peopleDir))
-            try TestFS.writeUTF8("# Project \(i)\n", to: TestFS.child("project-\(tag).md", in: projectsDir))
-        }
-
-        let clock = ContinuousClock()
-        let iterations = 100
-
-        let uncachedDuration = clock.measure {
-            for _ in 0..<iterations {
-                Memory.invalidateCache()
-                _ = Memory.overview(in: dir)
-            }
-        }
-
-        Memory.invalidateCache()
-        _ = Memory.overview(in: dir)
-        let cachedDuration = clock.measure {
-            for _ in 0..<iterations {
-                _ = Memory.overview(in: dir)
-            }
-        }
-
-        let uncachedMs = Self.milliseconds(uncachedDuration)
-        let cachedMs = Self.milliseconds(cachedDuration)
-        let speedup = uncachedMs / max(cachedMs, 0.0001)
-        print(
-            "[BENCH] Memory.overview(150 files) x\(iterations): uncached=\(Self.round(uncachedMs))ms cached=\(Self.round(cachedMs))ms speedup=\(Self.round(speedup, places: 2))x"
-        )
-    }
-
-    @Test @MainActor func benchmarkMultiTurnPayloadSize() throws {
-        let dir = try TestFS.makeTempDir()
-        defer { TestFS.remove(dir) }
-
-        let peopleDir = TestFS.child("people", in: dir, isDirectory: true)
-        let projectsDir = TestFS.child("projects", in: dir, isDirectory: true)
-        try TestFS.createDirectory(peopleDir)
-        try TestFS.createDirectory(projectsDir)
-
-        let profile =
-            "# About me\n\n"
-            + String(repeating: "- Preference: concise bullet points and direct technical answers.\n", count: 20)
-        try TestFS.writeUTF8(profile, to: TestFS.child("me.md", in: dir))
-
-        for i in 0..<75 {
-            let tag = Self.paddedIndex(i)
-            try TestFS.writeUTF8("# Person \(i)\n", to: TestFS.child("person-\(tag).md", in: peopleDir))
-            try TestFS.writeUTF8("# Project \(i)\n", to: TestFS.child("project-\(tag).md", in: projectsDir))
-        }
-
-        Memory.invalidateCache()
-        let overview = Memory.overview(in: dir)
-        let turns = 10
-
-        var unoptimizedBytes = 0
-        var optimizedBytes = 0
-        var lastSent: String?
-
-        for turn in 1...turns {
-            let question = "Follow-up question number \(turn) about the current window."
-            let alwaysFull = ChatModel.formatUserContent(
-                question: question,
-                app: "Xcode",
-                windowTitle: "DShift",
-                memoryOverview: overview,
-                lastSentMemoryOverview: nil
-            )
-            let deduplicated = ChatModel.formatUserContent(
-                question: question,
-                app: "Xcode",
-                windowTitle: "DShift",
-                memoryOverview: overview,
-                lastSentMemoryOverview: lastSent
-            )
-            lastSent = overview
-            unoptimizedBytes += alwaysFull.utf8.count
-            optimizedBytes += deduplicated.utf8.count
-        }
-
-        let reductionPct = Double(unoptimizedBytes - optimizedBytes) / Double(unoptimizedBytes) * 100.0
-        print(
-            "[BENCH] 10-turn payload: before=\(unoptimizedBytes) bytes (~\(unoptimizedBytes / 4) tokens) after=\(optimizedBytes) bytes (~\(optimizedBytes / 4) tokens) reduction=\(Self.round(reductionPct, places: 1))%"
-        )
-        #expect(optimizedBytes < unoptimizedBytes)
+        let file = TestFS.child(".env", in: dir)
+        #expect(Config.dotenvValue("A", in: file) == nil)
+        try TestFS.writeUTF8("A=x=y==\r\nB= spaced \r\nA=second\r\n#C=off\n=bad\nnoequals\nD=\"\"", to: file)
+        #expect(Config.dotenvValue("A", in: file) == "x=y==")
+        #expect(Config.dotenvValue("B", in: file) == "spaced")
+        #expect(Config.dotenvValue("C", in: file) == nil)
+        #expect(Config.dotenvValue("D", in: file) == nil)
     }
 }

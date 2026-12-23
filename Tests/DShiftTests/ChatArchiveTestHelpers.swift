@@ -86,8 +86,4 @@ enum ChatArchiveTestFixture {
         ]
         return (apiMessages, attachments)
     }
-
-    static func durationMilliseconds(_ duration: Duration) -> Double {
-        Double(duration.components.seconds) * 1_000 + Double(duration.components.attoseconds) / 1e15
-    }
 }

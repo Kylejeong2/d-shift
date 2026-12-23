@@ -174,64 +174,27 @@ struct ModelToolTests {
         #expect(abs(window.model.pivot.m43 - center.z) < 0.001)
     }
 
-    @Test func benchmarkMeshGenerationAndStreaming500Parts() {
-        let clock = ContinuousClock()
-
-        let latheProfile = (0..<30).map { index in
-            let t = CGFloat(index) / 29
-            return CGPoint(x: 0.3 + sin(t * .pi) * 0.7, y: t * 4 - 2)
-        }
-        let tubePoints = (0..<50).map { index in
-            let t = CGFloat(index) * 0.25
-            return SCNVector3(cos(t) * 2, CGFloat(index) * 0.1 - 2.5, sin(t) * 2)
-        }
-        let tubeRadii = Array(repeating: CGFloat(0.08), count: 50)
-
-        let meshElapsed = clock.measure {
-            for _ in 0..<100 {
-                _ = Mesh.lathe(latheProfile, segments: 72)
-            }
-            for _ in 0..<50 {
-                _ = Mesh.tube(through: tubePoints, radii: tubeRadii)
-            }
-        }
-
+    /// Parts are written by a model, so any field can be missing, mistyped, or absurd.
+    @Test func malformedPartsAreSkippedWithoutCrashing() {
         let window = makeWindow()
         defer { window.close() }
-        window.add([
-            "mat": "hull",
-            "color": "#cfd6df",
-            "metalness": 0.7,
-            "roughness": 0.3,
-        ])
-
-        let parts: [JSON] = (0..<500).map { index in
-            let x = Double(index % 25) * 0.35 - 4.2
-            let y = Double(index / 25) * 0.35 - 3.5
-            return [
-                "shape": "box",
-                "position": [x, y, Double(index % 5) * 0.2],
-                "size": [0.25, 0.25, 0.25],
-                "m": "hull",
-            ]
+        let shapes = ["sphere", "box", "capsule", "extrude", "cylinder", "cone", "torus", "tube", "lathe", "blob"]
+        let origin = [0.0, 0.0, 0.0]
+        for shape in shapes {
+            #expect(!window.add(["shape": shape]))
+            #expect(!window.add(["shape": shape, "position": "here", "from": 1, "to": origin]))
+            #expect(!window.add(["shape": shape, "position": [0, 1], "from": origin, "to": origin]))
+            #expect(
+                !window.add([
+                    "shape": shape, "position": [Double.nan, 0, 0], "points": [[0]], "profile": [["a", "b"]],
+                ]))
         }
+    }
 
-        let streamElapsed = clock.measure {
-            for part in parts {
-                window.add(part)
-            }
-            window.finishFraming()
-        }
-
-        let meshMs =
-            Double(meshElapsed.components.seconds) * 1000
-            + Double(meshElapsed.components.attoseconds) / 1e15
-        let streamMs =
-            Double(streamElapsed.components.seconds) * 1000
-            + Double(streamElapsed.components.attoseconds) / 1e15
-        print(
-            String(
-                format: "BENCHMARK mesh(100x lathe + 50x tube): %.2f ms | stream(500 parts): %.2f ms (frames=%d)",
-                meshMs, streamMs, window.frameCount))
+    @Test func tubeIgnoresRadiiThatDoNotMatchItsPoints() {
+        let part: JSON = ["shape": "tube", "points": [[0, 0, 0], [0, 1, 0], [0, 2, 0]], "radii": [0.1]]
+        let window = makeWindow()
+        defer { window.close() }
+        #expect(window.add(part))
     }
 }

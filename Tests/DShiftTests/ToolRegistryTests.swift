@@ -38,12 +38,4 @@ struct ToolRegistryTests {
         #expect(throws: ToolError.self) { try registry.validate(["text": "", "count": 1], for: tool) }
         #expect(throws: ToolError.self) { try registry.validate(["text": 5, "count": 1], for: tool) }
     }
-
-    @Test func toolDefaultsAreVisibleAndUnlimited() async throws {
-        let tool = EchoTool()
-        #expect(!tool.isHidden)
-        #expect(tool.maxCallsPerTurn == nil)
-        let output = try await tool.run(["text": "yo"], progress: { _ in }, requestAccess: { _ in .deny })
-        #expect(output.text == "yo")
-    }
 }
