@@ -1,13 +1,5 @@
 import SwiftUI
 
-/// Shared surface tokens: one radius for bubbles, cards, and the input; a smaller one for tabs and nested media.
-enum Theme {
-    static let surfaceShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-    static let innerShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-    static let surfaceFill = Color.black.opacity(0.4)
-    static let stroke = Color.white.opacity(0.1)
-}
-
 enum WebLink {
     static func isSafe(_ url: URL) -> Bool { ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") }
 }
@@ -171,24 +163,6 @@ private struct TabButton: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .onHover { isHovering = $0 }
-    }
-}
-
-struct IconButton: View {
-    let systemName: String
-    let help: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .scaledFont(11, weight: .semibold)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .help(help)
     }
 }
 
@@ -405,60 +379,6 @@ private struct ThinkingRow: View {
         .transition(.opacity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Thinking")
-    }
-}
-
-struct PixelGrid: View {
-    private static let period = 0.65
-    /// Per-pixel delays in seconds, row by row, matching the reference's diagonal sweep.
-    private static let delays = [0.09, 0.18, 0.27, 0, 0.09, 0.18, 0.09, 0.18, 0.27]
-    private static let restingOpacity = 0.15
-
-    let time: TimeInterval
-
-    var body: some View {
-        Grid(horizontalSpacing: 1.5, verticalSpacing: 1.5) {
-            ForEach(0..<3, id: \.self) { row in
-                GridRow {
-                    ForEach(0..<3, id: \.self) { column in
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(.primary)
-                            .frame(width: 4, height: 4)
-                            .opacity(opacity(delay: Self.delays[row * 3 + column]))
-                    }
-                }
-            }
-        }
-    }
-
-    private func opacity(delay: Double) -> Double {
-        let phase = ((time - delay) / Self.period).truncatingRemainder(dividingBy: 1)
-        let pulse = (1 - cos(phase * 2 * .pi)) / 2
-        return Self.restingOpacity + (1 - Self.restingOpacity) * pulse
-    }
-}
-
-struct ShimmerText: View {
-    private static let period = 1.4
-
-    let text: String
-    let time: TimeInterval
-
-    var body: some View {
-        let phase = (time / Self.period).truncatingRemainder(dividingBy: 1)
-        Text(text)
-            .scaledFont(13, weight: .medium)
-            .foregroundStyle(
-                LinearGradient(
-                    stops: [
-                        .init(color: .white.opacity(0.4), location: 0.35),
-                        .init(color: .white, location: 0.5),
-                        .init(color: .white.opacity(0.4), location: 0.65),
-                    ],
-                    startPoint: UnitPoint(x: 1.5 - phase * 2, y: 0.5),
-                    endPoint: UnitPoint(x: 2.5 - phase * 2, y: 0.5)
-                )
-            )
     }
 }
 
