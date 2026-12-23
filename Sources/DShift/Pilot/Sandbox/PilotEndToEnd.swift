@@ -235,15 +235,15 @@
                 }
                 session.isTalking = listener.isTalking
             }
-            hear("I want you to")
+            hear("This is the form and")
             try await Task.sleep(for: .milliseconds(700))
             let waited = session.isRunning && session.metrics.actions == 0
-            hear("I want you to please save it and then")
+            hear("This is the form and please save it and then")
             let saved = await eventually(4) { self.state.saved == savedBefore + 1 }
             record(
                 "acts while the user is still talking", waited && saved && listener.isTalking,
                 "\(session.phase) saved \(state.saved) \(server.haltReasons)")
-            hear("I want you to please save it and then tell me.", isFinal: true)
+            hear("This is the form and please save it and then tell me.", isFinal: true)
             let finished = await eventually(6) { session.phase == .finished("Both done.") }
             record(
                 "finishes once the sentence ends, without repeating", finished && state.saved == savedBefore + 1,
