@@ -62,7 +62,8 @@
             let environment = PilotMac()
             await environment.start()
             defer { Task { await environment.stop() } }
-            let session = PilotSession(environment: environment, model: model) {
+            let confined = ConfinedEnvironment(base: environment, processIdentifier: sandbox.processIdentifier)
+            let session = PilotSession(environment: confined, model: model) {
                 try PilotModels.makeTransport(
                     for: $0, instructions: PilotPrompt.instructions, tools: PilotPrompt.tools)
             }
@@ -77,6 +78,48 @@
 
         private static func describe(_ durations: [Duration]) -> String {
             PilotMetrics.median(durations).map(PilotMetrics.format) ?? "none"
+        }
+    }
+
+    /// Keeps live models on the test window: nothing is read, sent, or operated while another app is in front.
+    @MainActor
+    final class ConfinedEnvironment: PilotEnvironment {
+        private let base: PilotEnvironment
+        private let processIdentifier: pid_t
+        private let frontPID: () -> pid_t?
+
+        init(
+            base: PilotEnvironment, processIdentifier: pid_t,
+            frontPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        ) {
+            self.base = base
+            self.processIdentifier = processIdentifier
+            self.frontPID = frontPID
+        }
+
+        func observe(includeImage: Bool) async throws -> PilotObservation {
+            try requireTestWindow()
+            let observation = try await base.observe(includeImage: includeImage)
+            try requireTestWindow()
+            return observation
+        }
+
+        func inspect(for action: PilotAction) async -> PilotObservation { await base.inspect(for: action) }
+
+        func perform(_ action: PilotAction) async throws {
+            try requireTestWindow()
+            switch action {
+            case .openApp, .openURL: throw PilotError.blocked("The benchmark stays in its test window.")
+            default: try await base.perform(action)
+            }
+        }
+
+        func settle() async { await base.settle() }
+
+        private func requireTestWindow() throws {
+            guard frontPID() == processIdentifier else {
+                throw PilotError.blocked("Another app came to the front, so this run stopped.")
+            }
         }
     }
 #endif

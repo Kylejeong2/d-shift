@@ -1,6 +1,6 @@
 # Pilot mode: product requirements and plan
 
-Status: built, pending live-model benchmarks. Research date: December 22, 2026.
+Status: built. Live benchmarks cover small tasks on one model only. Research date: December 22, 2026.
 
 Pilot mode lets you tell D-Shift what to do, by voice or text, and watch it operate your Mac in real time. The target is feature and speed parity with [OpenAI Skydive](https://openai.com/blog/meet-skydive).
 
@@ -84,7 +84,15 @@ The first two are measured without a model, by `DShift --pilot-e2e` on a GitHub 
 | Latest frame to encoded JPEG | 2 ms median over 20 frames of the runner's display |
 | Instruction to first action, scripted model with no thinking time | 265 ms median. Earlier runs gave 154 ms to 1 s |
 
-The last two targets need a real model and are **not measured yet**. Run `DShift --pilot-bench` with an API key to measure them. Until then, speed parity with Skydive is a goal, not a result.
+The last two need a real model. GPT-6.2 Sol Ultrafast ran the benchmark's three small tasks on one Mac on December 23, 2026 (UTC). Over the 10 runs that passed:
+
+| Measure | Result |
+|---|---|
+| Instruction to first action | about 1.25 s median, from 0.85 to 1.5 s. The 1 s target is **missed** |
+| Step to step | about 1.4 to 1.5 s median. The target is met |
+| Whole task | about 2.5 s median, for about $0.02 |
+
+Eight other runs failed. In the second batch of nine, where the cause was recorded, another app was in front of the test window in all six failures. The cause of the two in the first batch wasn't recorded. The benchmark now stops when that happens. These are tiny tasks, so they say nothing about parity with Skydive. In the runs with timing detail, about 0.4 s of the first action was Pilot reading the screen before it contacted the model, which is the next thing to cut.
 
 ## Known differences from Skydive
 
@@ -92,7 +100,7 @@ The last two targets need a real model and are **not measured yet**. Run `DShift
 - Speech is transcribed first, so tone and non-speech sounds are lost.
 - Safety relies on local rules and approval. There is no second model reviewing actions. Rules match known apps and labels in ten languages, so an unusual app, an unlabeled button in a browser or a label in another language can be missed.
 - Terminals built into editors are recognized from accessibility data. One that exposes none can be missed.
-- Steering and Ultrafast access follow OpenAI's documentation and a scripted server. Neither has run against the live API.
+- Steering and Ultrafast access follow OpenAI's documentation and a scripted server. Ultrafast has run against the live API. Steering has not.
 - macOS only.
 
 ## Build plan

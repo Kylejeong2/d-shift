@@ -355,4 +355,17 @@ struct PilotSessionTests {
         #expect(userText?.contains("and red") == true)
         session.stop()
     }
+
+    @Test func benchmarkNeverLeavesItsTestWindow() async throws {
+        var front: pid_t = 7
+        let confined = ConfinedEnvironment(base: environment, processIdentifier: 7, frontPID: { front })
+        _ = try await confined.observe(includeImage: true)
+        try await confined.perform(.press(element: 1))
+        await #expect(throws: PilotError.self) { try await confined.perform(.openApp("Notes")) }
+        front = 8
+        await #expect(throws: PilotError.self) { try await confined.observe(includeImage: true) }
+        await #expect(throws: PilotError.self) { try await confined.perform(.type("x")) }
+        #expect(environment.performed == [.press(element: 1)])
+        #expect(environment.observations == 1)
+    }
 }
