@@ -240,6 +240,7 @@ final class PilotSession {
 
     private func handle(_ event: PilotStreamEvent, on transport: PilotTransport) async throws -> Bool {
         switch event {
+        case .activity: break
         case .responseStarted:
             isResponding = true
             isAwaitingContinuation = false
@@ -285,7 +286,7 @@ final class PilotSession {
         let finished = calls.filter(\.isFinished)
         if finished.isEmpty {
             if steered || !pendingSteers.isEmpty {
-                isAwaitingContinuation = true
+                isAwaitingContinuation = !steered
                 return false
             }
             if queuedText.isEmpty {

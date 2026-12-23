@@ -114,7 +114,7 @@ struct PilotAXIndexTests {
         #expect(isTerminal(classes: ["xterm-helper-textarea"]))
         #expect(isTerminal(classes: ["focus", "jp-Terminal"]))
         #expect(!isTerminal("text field", names: ["terminal.swift, Editor Group 1"], classes: ["monaco-editor"]))
-        #expect(!isTerminal(names: ["Airport terminal", "Terminals"]))
+        #expect(!isTerminal(names: ["Airport terminal", "Terminals", "Terminal ID", "Terminal 2 gate"]))
         #expect(!isTerminal())
     }
 

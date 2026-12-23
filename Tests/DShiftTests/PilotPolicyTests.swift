@@ -151,13 +151,14 @@ struct PilotPolicyTests {
             #expect(isConfirm(PilotPolicy.verdict(for: .key(keys), in: screen("Finder", "com.apple.finder"))))
         }
         #expect(isConfirm(PilotPolicy.verdict(for: .key("cmd+shift+d"), in: screen("Mail", "com.apple.mail"))))
+        let finder = screen("Finder", "com.apple.finder", focused: element("AXOutline", "Files"))
         for keys in ["cmd+shift+d", "return", "cmd+c", "cmd+w", "escape", "nonsense"] {
-            #expect(PilotPolicy.verdict(for: .key(keys), in: screen("Finder", "com.apple.finder")) == .allow)
+            #expect(PilotPolicy.verdict(for: .key(keys), in: finder) == .allow)
         }
     }
 
     @Test(arguments: [
-        ("Messages", "com.apple.MobileSMS"), ("Mail", "com.apple.mail"), ("Slack", "com.tinyspeck.slackmacgap"),
+        ("Messages", "com.apple.MobileSMS"), ("Slack", "com.tinyspeck.slackmacgap"),
         ("Discord", "com.hnc.Discord"), ("WhatsApp", "net.whatsapp.WhatsApp"),
         ("Telegram", "ru.keepcoder.Telegram"), ("Microsoft Teams", "com.microsoft.teams2"),
     ])
@@ -243,6 +244,26 @@ struct PilotPolicyTests {
         #expect(PilotPolicy.verdict(for: .key("space"), in: dialog("Delete", focused: "AXButton")) == .allow)
         let click = PilotAction.click(CGPoint(x: 5, y: 5), count: 1, rightButton: false)
         #expect(PilotPolicy.verdict(for: click, in: dialog("Delete", focused: "AXTextField")) == .allow)
+    }
+
+    @Test func writesParagraphsInMail() {
+        var editor = element("AXWebArea", "Message body")
+        editor.isEditable = true
+        let compose = screen("Mail", "com.apple.mail", focused: editor)
+        #expect(PilotPolicy.verdict(for: .type("Hi Sam,\nThanks"), in: compose) == .allow)
+        #expect(PilotPolicy.verdict(for: .key("delete"), in: compose) == .allow)
+        #expect(isConfirm(PilotPolicy.verdict(for: .key("cmd+shift+d"), in: compose)))
+        let subject = screen("Mail", "com.apple.mail", focused: element("AXTextField", "Subject"))
+        #expect(isConfirm(PilotPolicy.verdict(for: .key("return"), in: subject)))
+        let page = screen("Google Chrome", "com.google.Chrome", focused: editor)
+        #expect(isConfirm(PilotPolicy.verdict(for: .key("delete"), in: page)))
+    }
+
+    @Test func neverPastesOrSubmitsWithoutKnownFocus() {
+        let unreadable = screen("Editor", "com.example.editor")
+        #expect(isBlocked(PilotPolicy.verdict(for: .key("cmd+v"), in: unreadable)))
+        #expect(isConfirm(PilotPolicy.verdict(for: .key("return"), in: unreadable)))
+        #expect(PilotPolicy.verdict(for: .key("cmd+n"), in: unreadable) == .allow)
     }
 
     @Test func neverTypesWithoutKnownFocus() {

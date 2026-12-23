@@ -15,6 +15,13 @@ struct PilotVoiceCommandTests {
     @Test(arguments: ["stop the music", "cancel my 3 pm meeting", "no", "wait for the download, then open it", ""])
     func treatsTheRestAsInstructions(text: String) { #expect(PilotVoiceCommand.parse(text) == .instruction) }
 
+    @Test func leansTowardStoppingDuringARun() {
+        #expect(PilotVoiceCommand.parse("Stop doing that", isRunning: true) == .stop)
+        #expect(PilotVoiceCommand.parse("okay stop the music", isRunning: true) == .stop)
+        #expect(PilotVoiceCommand.parse("Hang on a second", isRunning: true) == .pause)
+        #expect(PilotVoiceCommand.parse("wait for the page to load", isRunning: true) == .instruction)
+    }
+
     @Test func answersOnlyWhileConfirming() {
         #expect(PilotVoiceCommand.parse("Don\u{2019}t", isConfirming: true) == .no)
         #expect(PilotVoiceCommand.parse("Send it", isConfirming: true) == .yes)

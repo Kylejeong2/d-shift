@@ -311,10 +311,25 @@ final class PilotMac: PilotEnvironment {
         case .key(let keys):
             target = openPrompt() ?? target
             let combo = try? PilotKeyCombo(keys)
-            typesText = combo.map { $0.key.count == 1 && !$0.flags.contains(.maskCommand) } ?? false
             pressesReturn = combo?.key == "return"
+            typesText =
+                pressesReturn
+                || combo.map { $0.key.count == 1 && (!$0.flags.contains(.maskCommand) || $0.key == "v") } ?? false
         default: break
         }
+        var keyboardPID = frontPID
+        switch action {
+        case .type, .key:
+            let found = await Task.detached(priority: .userInitiated) { PilotAXIndex.keyboardPID() }.value
+            guard let found, found != frontPID else { break }
+            keyboardPID = found
+            let app = NSRunningApplication(processIdentifier: found)
+            if !target.isBlocked {
+                target = Owner(pid: found, name: app?.localizedName ?? "", bundleID: app?.bundleIdentifier ?? "")
+            }
+        default: break
+        }
+
         var hits: [PilotElement] = []
         for point in points {
             let found = await hit(at: space.toScreen(point), space: space)
@@ -331,9 +346,9 @@ final class PilotMac: PilotEnvironment {
             }
         let matchesNames = !PilotPolicy.isBrowser(bundleID: target.bundleID, name: target.name)
         let titlePID = target.pid
-        let (retries, findsDefaultButton) = (typesText, pressesReturn)
+        let (retries, findsDefaultButton, focusPID) = (typesText, pressesReturn, keyboardPID)
         let probe = await Task.detached(priority: .userInitiated) {
-            let focused = await PilotAXIndex.focused(pid: frontPID, space: space, retries: retries)
+            let focused = await PilotAXIndex.focused(pid: focusPID, space: space, retries: retries)
             let typed = needsTerminalCheck ? handle ?? focused?.handle : nil
             return (
                 title: PilotAXIndex.windowTitle(pid: titlePID),
@@ -342,7 +357,7 @@ final class PilotMac: PilotEnvironment {
                     elementID.flatMap { PilotAXIndex.describe(node, id: $0, space: space) }
                 },
                 defaultButton: findsDefaultButton
-                    ? PilotAXIndex.defaultButton(pid: frontPID, focused: focused?.handle, space: space) : nil,
+                    ? PilotAXIndex.defaultButton(pid: focusPID, focused: focused?.handle, space: space) : nil,
                 isTerminal: typed.map { PilotAXIndex.isInTerminal($0, matchesNames: matchesNames) } ?? false
             )
         }.value

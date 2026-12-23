@@ -95,6 +95,8 @@ enum PilotProtocol {
         case "response.failed", "error":
             let message = errorMessage(event) ?? "The model server reported an error."
             throw isModelUnavailable(event) ? PilotError.modelUnavailable(message) : PilotError.transport(message)
+        case let type? where type.hasPrefix("response.reasoning") || type == "response.in_progress":
+            return [.activity]
         default:
             return []
         }

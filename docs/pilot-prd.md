@@ -1,6 +1,6 @@
 # Pilot mode: product requirements and plan
 
-Status: in development. Research date: December 22, 2026.
+Status: built, pending live-model benchmarks. Research date: December 22, 2026.
 
 Pilot mode lets you tell D-Shift what to do, by voice or text, and watch it operate your Mac in real time. The target is feature and speed parity with [OpenAI Skydive](https://openai.com/blog/meet-skydive).
 
@@ -76,13 +76,23 @@ Sources: OpenAI [Ultrafast](https://developers.openai.com/api/docs/guides/ultraf
 | Instruction to first action, warm, GPT-6.2 Sol Ultrafast | under 1 s at the median |
 | Step to step on a responsive app | under 1.5 s at the median |
 
-The first two are checked without a model. The last two need an API key and are measured with `DShift --pilot-bench`.
+The first two are measured without a model, by `DShift --pilot-e2e` on a GitHub `macos-15` runner. The run on December 23, 2026 (UTC) gave:
+
+| Measure | Result |
+|---|---|
+| Action closed to execution, including the live safety check | 5.6 ms median over 9 actions. Earlier runs gave 5.4 to 10.5 ms |
+| Latest frame to encoded JPEG | 2 ms median over 20 frames of the runner's display |
+| Instruction to first action, scripted model with no thinking time | 154 ms median |
+
+The last two targets need a real model and are **not measured yet**. Run `DShift --pilot-bench` with an API key to measure them. Until then, speed parity with Skydive is a goal, not a result.
 
 ## Known differences from Skydive
 
 - Perception is a fresh observation per step, not video tokens during generation. Fast games and motion will favor Skydive.
 - Speech is transcribed first, so tone and non-speech sounds are lost.
-- Safety relies on local rules and approval. There is no second model reviewing actions.
+- Safety relies on local rules and approval. There is no second model reviewing actions. Rules match known apps and labels in ten languages, so an unusual app, an unlabeled button in a browser or a label in another language can be missed.
+- Terminals built into editors are recognized from accessibility data. One that exposes none can be missed.
+- Steering and Ultrafast access follow OpenAI's documentation and a scripted server. Neither has run against the live API.
 - macOS only.
 
 ## Build plan

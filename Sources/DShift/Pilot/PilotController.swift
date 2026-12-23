@@ -77,7 +77,7 @@ final class PilotController {
     private func heard(_ text: String) {
         var isConfirming = false
         if case .confirming = session.phase { isConfirming = true }
-        switch PilotVoiceCommand.parse(text, isConfirming: isConfirming) {
+        switch PilotVoiceCommand.parse(text, isConfirming: isConfirming, isRunning: session.isRunning) {
         case .stop: session.isRunning ? stop() : voice.stop()
         case .no: session.resolveApproval(false)
         case .yes: break
@@ -92,7 +92,7 @@ final class PilotController {
     private func approve() {
         guard let approvalShownAt,
             ProcessInfo.processInfo.systemUptime - approvalShownAt >= PilotApprovalKey.minimumReadingTime
-        else { return }
+        else { return panel.makeKey() }
         session.resolveApproval(true)
     }
 

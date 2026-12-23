@@ -117,6 +117,7 @@ struct PilotElement: Equatable {
     let label: String
     let frame: CGRect
     var isSecure = false
+    var isEditable = false
 }
 
 struct PilotSpace: Equatable {
@@ -154,6 +155,7 @@ protocol PilotEnvironment: AnyObject {
 }
 
 enum PilotStreamEvent: Equatable {
+    case activity
     case responseStarted(id: String)
     case text(String)
     case callStarted(callID: String, name: String)

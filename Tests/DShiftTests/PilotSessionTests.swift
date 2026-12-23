@@ -335,4 +335,24 @@ struct PilotSessionTests {
         #expect(userText == "make it red instead")
         session.stop()
     }
+
+    @Test func aRejectedSecondInstructionWaitsForTheSteeredReply() async throws {
+        let session = makeSession()
+        session.submit("make it bold")
+        try await wait { transport.sent.count == 1 }
+        transport.emit(.responseStarted(id: "a"))
+        session.submit("and italic")
+        session.submit("and red")
+        try await wait { transport.steers.count == 2 }
+        transport.finishResponse("a", steered: true)
+        transport.emit(.steerFailed("too late"))
+        transport.call("b", #"{"actions":[{"do":"press","element":1}]}"#)
+        try await wait { transport.sent.count == 2 }
+        guard case .toolResults(_, let userText) = transport.sent[1] else {
+            Issue.record("expected tool results")
+            return
+        }
+        #expect(userText?.contains("and red") == true)
+        session.stop()
+    }
 }

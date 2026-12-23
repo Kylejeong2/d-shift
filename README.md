@@ -81,7 +81,7 @@ Pilot operates your Mac while you watch. It needs an OpenAI API key: menu bar ic
 
 Pilot never operates terminals, password managers, password fields, system permission prompts or D-Shift itself. These rules and the approval prompts run on your Mac and match known apps and button labels, so they can miss an unusual one. Watch it work, and don't leave it alone with anything you can't undo.
 
-Pick a model in the panel. The default is GPT-6.2 Sol on OpenAI's Ultrafast tier, which costs more than standard processing. If your key can't use it, Pilot moves to GPT-6.1 Sol Ultrafast and then GPT-6.1 Terra. Each run shows its time to first action, step time and estimated cost.
+Pick a model in the panel. The default is GPT-6.2 Sol on OpenAI's Ultrafast tier, which costs more than standard processing. If your key can't use it, Pilot moves to GPT-6.1 Sol Ultrafast and then GPT-6.1 Terra, and stays there until you pick a model again or relaunch. Each run shows its time to first action, step time and estimated cost.
 
 To compare models on your own Mac, run `swift run DShift --pilot-bench`. It opens a test window, uses your API key and takes over the mouse. Research, design and speed targets are in [docs/pilot-prd.md](docs/pilot-prd.md).
 

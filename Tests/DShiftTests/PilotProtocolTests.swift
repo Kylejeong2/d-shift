@@ -99,7 +99,7 @@ struct PilotProtocolTests {
         }
         #expect(
             try parse(#"{"type":"response.steer.failed","error":{"message":"late"}}"#) == [.steerFailed("late")])
-        #expect(try parse(#"{"type":"response.in_progress"}"#).isEmpty)
+        #expect(try parse(#"{"type":"response.in_progress"}"#) == [.activity])
         #expect(throws: PilotError.self) { try parse("not json") }
     }
 

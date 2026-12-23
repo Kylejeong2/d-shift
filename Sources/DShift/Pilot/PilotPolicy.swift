@@ -44,7 +44,8 @@ enum PilotPolicy {
         ])
     private static let systemSettings = AppGroup(
         names: ["system settings", "system preferences"], bundlePrefixes: ["com.apple.systempreferences"])
-    private static let mail = AppGroup(names: ["mail"], bundlePrefixes: ["com.apple.mail"])
+    private static let mail = AppGroup(
+        names: ["mail", "microsoft outlook", "outlook"], bundlePrefixes: ["com.apple.mail", "com.microsoft.outlook"])
     private static let messaging = AppGroup(
         names: [
             "messages", "mail", "slack", "discord", "whatsapp", "telegram", "microsoft teams", "teams", "signal",
@@ -249,7 +250,9 @@ enum PilotPolicy {
 
         let newline = text.firstIndex(where: \.isNewline)
         let reason = newline == nil ? nil : returnReason(in: observation)
-        if let newline, text.index(after: newline) != text.endIndex, reason != nil || role(of: focused) != "TextArea" {
+        if let newline, text.index(after: newline) != text.endIndex,
+            reason != nil || !isMultiline(focused, in: observation)
+        {
             return .block("A new line here may submit or move focus. Type one line per action.")
         }
         if let reason { return .confirm("Type a new line in \(app), which may \(reason)") }
@@ -271,7 +274,10 @@ enum PilotPolicy {
             let types = command ? combo.key == "v" : isCharacter || combo.key == "space"
             if types || combo.key == "return" { return .block(terminalReason) }
         }
-        if observation.focusedElement == nil, isCharacter, !command { return .block(unknownFocusReason) }
+        if observation.focusedElement == nil {
+            if isCharacter, !command || combo.key == "v" { return .block(unknownFocusReason) }
+            if combo.key == "return" { return .confirm("Press Return in \(app), where Pilot can't see what has focus") }
+        }
         if command {
             switch combo.key {
             case "delete", "forwarddelete":
@@ -286,7 +292,7 @@ enum PilotPolicy {
             default: return .allow
             }
         }
-        if ["delete", "forwarddelete"].contains(combo.key), observation.focusedElement.map(isTextEntry) != true {
+        if ["delete", "forwarddelete"].contains(combo.key), !isEditingText(in: observation) {
             return .confirm("Press Delete in \(app), which may delete the selected items")
         }
         if combo.key == "return", let reason = returnReason(in: observation) {
@@ -308,7 +314,21 @@ enum PilotPolicy {
         PilotAXIndex.entryRoles.contains("AX" + role(of: element))
     }
 
+    private static func isEditingText(in observation: PilotObservation) -> Bool {
+        guard let focused = observation.focusedElement else { return false }
+        return isTextEntry(focused) || isMultiline(focused, in: observation)
+    }
+
+    /// Browsers let a page's selection be set even when the page can't be edited, so only the role counts there.
+    private static func isMultiline(_ element: PilotElement, in observation: PilotObservation) -> Bool {
+        if role(of: element) == "TextArea" { return true }
+        return element.isEditable && !isTextEntry(element)
+            && !isBrowser(bundleID: observation.bundleID, name: observation.appName)
+    }
+
     private static func returnReason(in observation: PilotObservation) -> String? {
+        let isMail = mail.contains(bundleID: observation.bundleID, name: observation.appName)
+        if isMail, let focused = observation.focusedElement, isMultiline(focused, in: observation) { return nil }
         if messaging.contains(bundleID: observation.bundleID, name: observation.appName) { return "send the message" }
         if browsers.contains(bundleID: observation.bundleID, name: observation.appName),
             let focused = observation.focusedElement, role(of: focused) == "TextArea"
@@ -316,7 +336,7 @@ enum PilotPolicy {
             return "send or submit the text"
         }
         // Return adds a line in a multi-line field and presses the window's default button everywhere else.
-        if observation.focusedElement.map(role) != "TextArea",
+        if observation.focusedElement.map({ isMultiline($0, in: observation) }) != true,
             let button = observation.elements[PilotAXIndex.defaultButtonID], isConsequential(button)
         {
             return "press \(name(of: button))"

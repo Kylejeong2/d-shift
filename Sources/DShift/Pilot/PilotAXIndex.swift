@@ -151,15 +151,35 @@ struct PilotAXIndex {
         pid: pid_t, space: PilotSpace, retries: Bool
     ) async -> (handle: AXUIElement, element: PilotElement)? {
         func current() -> (handle: AXUIElement, element: PilotElement)? {
-            guard let handle = focusedHandle(pid: pid), let element = describe(handle, id: 0, space: space) else {
+            guard let handle = focusedHandle(pid: pid), var element = describe(handle, id: 0, space: space) else {
                 return nil
             }
+            var isEditable = DarwinBoolean(false)
+            AXUIElementIsAttributeSettable(handle, kAXSelectedTextRangeAttribute as CFString, &isEditable)
+            element.isEditable = isEditable.boolValue
             return (handle, element)
         }
         if let found = current() { return found }
         guard retries else { return nil }
-        try? await Task.sleep(for: .milliseconds(20))
-        return current()
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(20))
+            if let found = current() { return found }
+        }
+        return nil
+    }
+
+    /// The app that receives keys, which differs from the front app while a floating panel such as Spotlight is open.
+    static func keyboardPID() -> pid_t? {
+        let root = AXUIElementCreateSystemWide()
+        // A timeout on the system-wide element applies to the whole process, so it is reset right after the call.
+        AXUIElementSetMessagingTimeout(root, messagingTimeout)
+        defer { AXUIElementSetMessagingTimeout(root, 0) }
+        var pid: pid_t = 0
+        guard let app = AXSnapshot.element(root, kAXFocusedApplicationAttribute),
+            AXUIElementGetPid(app, &pid) == .success, pid != getpid()
+        else { return nil }
+        return pid
     }
 
     static func defaultButton(pid: pid_t, focused: AXUIElement?, space: PilotSpace) -> PilotElement? {
@@ -231,7 +251,7 @@ struct PilotAXIndex {
         if roleDescription.lowercased().contains("terminal") { return true }
         let isNamed = names.contains { name in
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return name == "terminal" || name.hasPrefix("terminal ") || name.hasPrefix("terminal,")
+            return name.wholeMatch(of: #/terminal( \d+)?(,.*)?/#) != nil
         }
         return isNamed
             || classes.contains { $0.lowercased().hasPrefix("xterm") || terminalClasses.contains($0.lowercased()) }
