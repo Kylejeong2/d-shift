@@ -9,7 +9,6 @@ final class PilotController {
     private let environment = PilotMac()
     private let stage = PilotStage()
     private let voice = PilotVoice()
-    private let speaker = PilotSpeaker()
     private let session: PilotSession
     private let panel: PilotPanel
     private var takeover: PilotTakeover?
@@ -47,25 +46,24 @@ final class PilotController {
     }
 
     private func open() {
+        state.models = PilotModels.all
+        state.modelID = session.model.id
         panel.show()
         session.warmUp()
         startVoice()
         Task { [weak self] in await self?.environment.start() }
     }
 
-    var model: PilotModel { session.model }
-
-    func select(_ model: PilotModel) {
+    private func select(_ model: PilotModel) {
         PilotModels.select(model)
         silence()
         session.select(model)
-        if !panel.isVisible { session.stop() }
+        state.modelID = model.id
     }
 
     private func close() {
         stopVoice()
         session.stop()
-        speaker.stop()
         Task { [environment] in await environment.stop() }
         takeover?.stop()
         takeover = nil
@@ -77,7 +75,6 @@ final class PilotController {
     private func stop() {
         silence()
         session.stop()
-        speaker.stop()
         if panel.isVisible { session.warmUp() }
     }
 
@@ -102,7 +99,7 @@ final class PilotController {
     }
 
     private var context: PilotListener.Context {
-        var context = PilotListener.Context(isRunning: session.isRunning, audibleReply: speaker.audibleText)
+        var context = PilotListener.Context(isRunning: session.isRunning)
         if case .confirming = session.phase { context.isConfirming = true }
         return context
     }
@@ -110,7 +107,6 @@ final class PilotController {
     private func apply(_ effects: [PilotListener.Effect]) {
         for effect in effects {
             switch effect {
-            case .bargeIn: speaker.stop()
             case .command(let command): obey(command)
             case .speech(let piece, let isNew): deliver(piece, isNew: isNew)
             }
@@ -140,7 +136,7 @@ final class PilotController {
 
     private func obey(_ command: PilotVoiceCommand) {
         switch command {
-        case .stop: session.isRunning ? stop() : speaker.stop()
+        case .stop: if session.isRunning { stop() }
         case .no: session.resolveApproval(false)
         case .pause: context.isConfirming ? session.resolveApproval(false) : session.pause()
         case .resume: session.resume()
@@ -201,19 +197,14 @@ final class PilotController {
     private func phaseChanged(_ phase: PilotPhase) {
         approvalShownAt = nil
         switch phase {
-        case .confirming(let reason):
+        case .confirming:
             approvalShownAt = ProcessInfo.processInfo.systemUptime
             listener.carryOver()
-            speaker.say("\(reason)?")
         case .paused:
             listener.carryOver()
-        case .finished(let text):
-            listener.clearCaption()
-            if !listener.isTalking { speaker.say(text) }
-        case .failed(let text):
+        case .failed:
             silence()
-            speaker.say(text)
-        case .idle:
+        case .finished, .idle:
             listener.clearCaption()
         case .listening, .working:
             break
@@ -230,6 +221,7 @@ final class PilotController {
             takeover?.stop()
             takeover = nil
             stage.hideCursor()
+            state.modelID = session.model.id
         }
     }
 
@@ -248,10 +240,13 @@ final class PilotController {
         state.onDecline = { [weak self] in self?.session.resolveApproval(false) }
         state.onResume = { [weak self] in self?.session.resume() }
         state.onToggleVoice = { [weak self] in self?.toggleVoice() }
+        state.onSelectModel = { [weak self] id in
+            guard let model = PilotModels.all.first(where: { $0.id == id }) else { return }
+            self?.select(model)
+        }
         panel.onHide = { [weak self] in self?.close() }
 
         voice.onSpeech = { [weak self] in self?.heard(open: $0, final: $1) }
-        speaker.$isSpeaking.sink { [weak self] in self?.state.isSpeaking = $0 }.store(in: &subscriptions)
         voice.onError = { [weak self] in self?.showVoiceError($0) }
         voice.$isListening.sink { [weak self] in self?.state.isListening = $0 }.store(in: &subscriptions)
         voice.$level.sink { [weak self] in self?.state.level = $0 }.store(in: &subscriptions)

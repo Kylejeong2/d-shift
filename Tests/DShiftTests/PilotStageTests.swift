@@ -78,19 +78,19 @@ struct PilotStageTests {
 
     @MainActor @Test func longSpeechKeepsTheNewestWholeWords() {
         #expect(PilotViewState.newestWords(of: "open my email") == "open my email")
-        let long = "first " + String(repeating: "word ", count: 20) + "last"
+        let long = "first " + String(repeating: "word ", count: 30) + "last"
         let shown = PilotViewState.newestWords(of: long)
-        #expect(shown.hasPrefix("\u{2026}word") && shown.hasSuffix("last") && shown.count <= 65)
+        #expect(shown.hasPrefix("\u{2026}word") && shown.hasSuffix("last") && shown.count <= 81)
     }
 
-    @MainActor @Test func headlineShowsADecisionBeforeSpeechAndSpeechBeforeAReply() {
+    @MainActor @Test func statusFollowsTheRunAndDetailShowsTheReply() {
         let state = PilotViewState()
+        #expect(state.status == "Microphone off")
         state.isListening = true
-        state.message = "Which account?"
-        #expect(state.headline == .init(text: "Which account?", speaker: .pilot))
-        state.heard = "The work one"
-        #expect(state.headline == .init(text: "The work one", speaker: .user))
+        #expect(state.status == "Listening" && state.detail.isEmpty)
         state.phase = .confirming("Press Send in Mail")
-        #expect(state.headline == .init(text: "Press Send in Mail?", speaker: .pilot))
+        #expect(state.status == "Waiting for your approval" && state.detail == "Press Send in Mail")
+        state.phase = .finished("Your inbox is open.")
+        #expect(state.status == "Done" && state.detail == "Your inbox is open.")
     }
 }

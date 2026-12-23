@@ -3,7 +3,6 @@ import Foundation
 /// Turns the live transcript into words for the model and commands for Pilot itself.
 struct PilotListener {
     enum Effect: Equatable {
-        case bargeIn
         case command(PilotVoiceCommand)
         /// `isNew` is false for speech that began before the current approval or pause.
         case speech(PilotSpeechPacer.Piece, isNew: Bool)
@@ -12,7 +11,6 @@ struct PilotListener {
     struct Context {
         var isRunning = false
         var isConfirming = false
-        var audibleReply = ""
     }
 
     private(set) var caption = ""
@@ -21,7 +19,6 @@ struct PilotListener {
     private var pacer = PilotSpeechPacer()
     private var open: [PilotTranscription.Segment] = []
     private var carried: Set<String> = []
-    private var replies: [String: String] = [:]
 
     mutating func hear(
         open: [PilotTranscription.Segment], final: [PilotTranscription.Segment], at now: TimeInterval,
@@ -32,7 +29,7 @@ struct PilotListener {
         self.open = open.filter { !$0.text.isEmpty }
         for segment in self.open { follow(segment, at: now, in: context, into: &effects) }
 
-        let live = self.open.filter { !pacer.isDropped($0.id) && !isEcho($0) }
+        let live = self.open.filter { !pacer.isDropped($0.id) }
         isTalking = !live.isEmpty
         if isTalking { caption = live.map(\.text).joined(separator: " ") }
         return effects
@@ -61,9 +58,7 @@ struct PilotListener {
     private mutating func follow(
         _ segment: PilotTranscription.Segment, at now: TimeInterval, in context: Context, into effects: inout [Effect]
     ) {
-        if replies[segment.id] == nil { replies[segment.id] = context.audibleReply }
-        guard !pacer.isDropped(segment.id), !isEcho(segment) else { return }
-        if !context.audibleReply.isEmpty { effects.append(.bargeIn) }
+        guard !pacer.isDropped(segment.id) else { return }
         if context.isRunning, !pacer.hasSent(segment.id),
             PilotVoiceCommand.parse(segment.text, isRunning: true) == .stop
         {
@@ -82,14 +77,11 @@ struct PilotListener {
     private mutating func finish(
         _ segment: PilotTranscription.Segment, in context: Context, into effects: inout [Effect]
     ) {
-        if replies[segment.id] == nil { replies[segment.id] = context.audibleReply }
-        let isEcho = isEcho(segment)
         let hasSent = pacer.hasSent(segment.id)
         let isNew = !carried.contains(segment.id)
         let piece = pacer.finish(segment)
-        replies[segment.id] = nil
         carried.remove(segment.id)
-        guard let piece, hasSent || !isEcho else { return }
+        guard let piece else { return }
         if !hasSent {
             caption = segment.text
             let command = PilotVoiceCommand.parse(
@@ -97,9 +89,5 @@ struct PilotListener {
             guard command == .instruction else { return effects.append(.command(command)) }
         }
         effects.append(.speech(piece, isNew: isNew))
-    }
-
-    private func isEcho(_ segment: PilotTranscription.Segment) -> Bool {
-        PilotSpeechPacer.isEcho(segment.text, of: replies[segment.id] ?? "")
     }
 }

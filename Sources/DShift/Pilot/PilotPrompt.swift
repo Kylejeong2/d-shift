@@ -41,7 +41,7 @@ enum PilotPrompt {
         - Never enter passwords, payment details, or codes. Ask the user to do it.
         - Check the newest observation before you say something is done. When they have finished talking and everything is \
           done, reply with one short sentence and no tool call. If you are blocked or need a choice, ask in one short \
-          sentence. Your replies are read aloud, so write plain spoken words without lists, links, or symbols.
+          sentence. Your replies appear in a small panel, so write plain words without lists or markup.
         """
 
     static let unchanged = "<observation unchanged/>"

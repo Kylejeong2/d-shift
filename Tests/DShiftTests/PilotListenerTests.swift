@@ -66,17 +66,6 @@ struct PilotListenerTests {
                 == [.command(.no)])
     }
 
-    @Test func ignoresPilotsOwnVoiceButHearsAnInterruption() {
-        var listener = PilotListener()
-        let speaking = PilotListener.Context(audibleReply: "Your inbox is open, and I found three invoices.")
-        #expect(listener.hear(open: open("Your inbox is open"), final: [], at: 0, in: speaking).isEmpty)
-        #expect(!listener.isTalking)
-        #expect(listener.hear(open: [], final: open("your inbox is open and"), at: 2, in: .init()).isEmpty)
-        #expect(
-            listener.hear(open: open("archive the first one", id: "b"), final: [], at: 3, in: speaking)
-                == [.bargeIn, .speech(Piece(text: "archive the first", isFinal: false), isNew: true)])
-    }
-
     @Test func marksSpeechThatBeganBeforeAnApproval() {
         var listener = PilotListener()
         _ = listener.hear(open: open("Send it and"), final: [], at: 0, in: .init())

@@ -46,13 +46,29 @@ struct ActionButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaledFont(14, weight: .semibold)
+            .scaledFont(13, weight: .medium)
             .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 34)
-            .background(isPrimary ? Color.accentColor : .white.opacity(0.16), in: Theme.innerShape)
-            .contentShape(Theme.innerShape)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 28)
+            .background(isPrimary ? Color.accentColor : .white.opacity(0.14), in: Capsule())
+            .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.75 : 1)
-            .animation(.glide, value: configuration.isPressed)
+    }
+}
+
+/// A small filled circle around one symbol.
+struct RoundButtonStyle: ButtonStyle {
+    static let quietTint = Color.white.opacity(0.16)
+
+    var tint = quietTint
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaledFont(12, weight: .bold)
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(tint, in: Circle())
+            .contentShape(Circle())
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }

@@ -67,7 +67,7 @@ struct PilotSpeechPacer {
 
     func isDropped(_ id: String) -> Bool { progress[id]?.isDropped == true }
 
-    /// Ignores the rest of a segment, for speech that turned out to be a command or an echo of Pilot's own voice.
+    /// Ignores the rest of a segment, for speech that turned out to be a command.
     mutating func drop(_ id: String, at now: TimeInterval) {
         progress[id, default: Progress(changedAt: now)].isDropped = true
     }
@@ -75,18 +75,4 @@ struct PilotSpeechPacer {
     static func split(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init) }
 
     static func key(_ word: String) -> String { word.lowercased().filter { $0.isLetter || $0.isNumber } }
-
-    /// Whether the microphone picked up Pilot's own reply: the words heard appear in it in the same order.
-    static func isEcho(_ heard: String, of spoken: String) -> Bool {
-        let heard = split(heard).map(key).filter { !$0.isEmpty }
-        guard !heard.isEmpty else { return false }
-        var rest = split(spoken).map(key)[...]
-        var matches = 0
-        for word in heard {
-            guard let index = rest.firstIndex(of: word) else { continue }
-            matches += 1
-            rest = rest[(index + 1)...]
-        }
-        return Double(matches) >= Double(heard.count) * 0.75
-    }
 }
