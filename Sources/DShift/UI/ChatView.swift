@@ -714,20 +714,22 @@ enum MessageSegment: Equatable {
 
     static func split(_ text: String) -> [MessageSegment] {
         var segments: [MessageSegment] = []
-        for (index, part) in text.components(separatedBy: "```").enumerated() {
+        let parts = text.components(separatedBy: "```")
+        for (index, part) in parts.enumerated() {
             if index.isMultiple(of: 2) {
                 let prose = part.trimmingCharacters(in: .newlines)
                 if !prose.isEmpty { segments.append(.prose(prose)) }
             } else {
-                segments.append(.code(extractCode(part)))
+                segments.append(.code(extractCode(part, isClosed: index < parts.count - 1)))
             }
         }
         return segments
     }
 
-    static func extractCode(_ part: String) -> String {
+    /// Drops the language name on the opening line. A closed one-line fence has none: its only word is the code.
+    static func extractCode(_ part: String, isClosed: Bool) -> String {
         var lines = part.components(separatedBy: "\n")
-        if let first = lines.first, !first.contains(" ") { lines.removeFirst() }
+        if let first = lines.first, !first.contains(" "), lines.count > 1 || !isClosed { lines.removeFirst() }
         return lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
     }
 }

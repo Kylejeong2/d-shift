@@ -3,7 +3,8 @@ import Foundation
 /// Owns the open chat tabs. Each tab is its own ChatModel, so it has a separate transcript and model session.
 @MainActor
 final class ChatStore: ObservableObject {
-    let tracker = AppTracker()
+    let tracker: AppTracker
+    private let services: ChatServices?
     @Published private(set) var chats: [ChatModel]
     @Published private(set) var selectedID: UUID
     var onLastChatClosed: (() -> Void)?
@@ -19,8 +20,11 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    init() {
-        let first = ChatModel(tracker: tracker)
+    init(tracker: AppTracker? = nil, services: ChatServices? = nil) {
+        let tracker = tracker ?? AppTracker()
+        self.tracker = tracker
+        self.services = services
+        let first = ChatModel(tracker: tracker, services: services)
         defer { wire(first) }
         chats = [first]
         selectedID = first.id
@@ -31,7 +35,7 @@ final class ChatStore: ObservableObject {
     }
 
     func newChat() {
-        let chat = ChatModel(tracker: tracker)
+        let chat = ChatModel(tracker: tracker, services: services)
         wire(chat)
         chats.append(chat)
         selectedID = chat.id
@@ -40,7 +44,7 @@ final class ChatStore: ObservableObject {
     /// Reopens a saved chat in a tab, or switches to it if it's already open.
     func open(_ saved: SavedChat) {
         if chats.contains(where: { $0.id == saved.id }) { return select(saved.id) }
-        let chat = ChatModel(tracker: tracker, restoring: saved)
+        let chat = ChatModel(tracker: tracker, restoring: saved, services: services)
         wire(chat)
         // Replace an untouched blank tab instead of piling up empty ones.
         if selected.entries.isEmpty, !selected.isRunning, let index = chats.firstIndex(where: { $0.id == selectedID }) {
