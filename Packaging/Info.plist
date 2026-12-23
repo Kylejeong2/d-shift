@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>D-Shift</string>
+    <string>__NAME__</string>
     <key>CFBundleDisplayName</key>
-    <string>D-Shift</string>
+    <string>__NAME__</string>
     <key>CFBundleIdentifier</key>
-    <string>com.kylejeong2.dshift</string>
+    <string>__IDENTIFIER__</string>
     <key>CFBundleExecutable</key>
     <string>DShift</string>
     <key>CFBundleIconFile</key>

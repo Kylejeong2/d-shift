@@ -35,10 +35,28 @@ struct ComputerUseTool: Tool {
         progress: @escaping (String) -> Void,
         requestAccess: @escaping (String) async -> AppAccess
     ) async throws -> ToolOutput {
-        let task = input["task"] as? String ?? ""
+        let task = Self.task(in: input)
         let result = try await CodexRunner.run(
             task: task, codexPath: codexPath, progress: progress, requestAccess: requestAccess)
         return ToolOutput(text: result)
+    }
+
+    /// The task as both the approval card shows it and Codex receives it. Blank-line runs could push part of it out of
+    /// view, and invisible or direction-changing characters could make it read differently than it runs.
+    static func task(in input: JSON) -> String {
+        let brailleBlank: Unicode.Scalar = "\u{2800}"
+        let visible = (input["task"] as? String ?? "").unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
+            if CharacterSet.newlines.contains(scalar) { return "\n" }
+            if scalar == brailleBlank || scalar.properties.isWhitespace { return " " }
+            let isInvisible =
+                scalar.properties.isDefaultIgnorableCodePoint
+                || [.control, .format].contains(scalar.properties.generalCategory)
+            return isInvisible ? nil : scalar
+        }
+        return String(String.UnicodeScalarView(visible))
+            .replacingOccurrences(of: #"\s*\n\s*\n\s*"#, with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: " {3,}", with: "  ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// `DSHIFT_CODEX_PATH` wins; otherwise the CLI bundled with the ChatGPT app, then common install locations.
@@ -66,6 +84,8 @@ struct ComputerUseTool: Tool {
 @MainActor
 enum CodexRunner {
     private static let timeout: TimeInterval = 600
+    /// Two files per run.
+    private static let maxKeptRunFiles = 8
 
     static func run(
         task: String,
@@ -76,6 +96,7 @@ enum CodexRunner {
         let workDir = Config.dataDir.appendingPathComponent("codex", isDirectory: true)
         let runsDir = workDir.appendingPathComponent("runs", isDirectory: true)
         try FileManager.default.createDirectory(at: runsDir, withIntermediateDirectories: true)
+        removeOldRuns(in: runsDir)
         let stamp = Date().ISO8601Format()
         let eventsURL = runsDir.appendingPathComponent("\(stamp).jsonl")
         let stderrURL = runsDir.appendingPathComponent("\(stamp).stderr.log")
@@ -89,9 +110,11 @@ enum CodexRunner {
         process.arguments = ["app-server"]
         process.currentDirectoryURL = workDir
         var environment = ProcessInfo.processInfo.environment
-        environment.removeValue(forKey: "ANTHROPIC_API_KEY")
+        for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"] { environment.removeValue(forKey: key) }
         process.environment = environment
         let stdin = Pipe()
+        // Answering a prompt after Codex exits must fail with an error; the default is a signal that kills D-Shift.
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         let stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout
@@ -111,7 +134,7 @@ enum CodexRunner {
         }
 
         Log.info("codex", "start app-server \(codexPath) events=\(eventsURL.path)")
-        Log.info("codex", "task: \(task)")
+        Log.info("codex", "task: \(task.count) chars")
         try process.run()
         let killer = DispatchWorkItem { CodexProcessTree.shutDown(process) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
@@ -177,7 +200,6 @@ enum CodexRunner {
                 }
                 guard let method else { continue }
                 if log.apply(method: method, params: message["params"] as? JSON ?? [:]) {
-                    Log.info("codex", log.steps.last ?? "")
                     progress(log.progressText)
                 }
                 if log.isDone { break }
@@ -185,7 +207,7 @@ enum CodexRunner {
 
             Log.info(
                 "codex",
-                "done failure=\(log.failure ?? "none") blocked=\(log.blockedApps) final=\(log.finalMessage?.prefix(300) ?? "none")"
+                "done failure=\(log.failure ?? "none") blocked=\(log.blockedApps) final=\(log.finalMessage?.count ?? 0) chars"
             )
             if let failure = log.failure { throw ToolError.failed("Codex failed: \(failure)") }
             if let message = log.finalMessage { return log.withBlockedNote(message) }
@@ -194,6 +216,14 @@ enum CodexRunner {
             throw ToolError.failed("Codex stopped without a result (timeout after \(Int(timeout))s?). \(stderrTail)")
         } onCancel: {
             CodexProcessTree.shutDown(process)
+        }
+    }
+
+    /// Run logs hold whatever Codex saw on screen, so only the latest few are kept for debugging.
+    private static func removeOldRuns(in dir: URL) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for file in files.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).dropFirst(maxKeptRunFiles) {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 
@@ -210,7 +240,14 @@ enum CodexRunner {
             return ["decision": "decline"]
         }
         let message = params["message"] as? String ?? ""
-        let app = CodexEventLog.appName(inApprovalPrompt: message) ?? message
+        // Other MCP servers in the user's Codex setup can ask things too. The card says "Allow Computer Use to use
+        // <app>?", so approving one of theirs there would be approving something the user never saw.
+        guard let app = CodexEventLog.appName(inApprovalPrompt: message),
+            message == "Allow Computer Use to use \"\(app)\"?"
+        else {
+            Log.info("codex", "declined an elicitation that isn't a Computer Use app request")
+            return ["action": "decline", "content": NSNull(), "_meta": NSNull()]
+        }
         log.steps.append("Asking to use \(app)")
         Log.info("codex", "elicitation: \(message)")
         let decision = await requestAccess(app)

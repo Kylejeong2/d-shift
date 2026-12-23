@@ -106,7 +106,7 @@ final class Scratchpad: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         window.appearance = NSAppearance(named: .darkAqua)
         window.minSize = NSSize(width: 280, height: 200)
 
-        let configuration = WKWebViewConfiguration()
+        let configuration = WKWebViewConfiguration.isolated()
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         for name in ["changed", "copy", "close"] {
@@ -193,6 +193,8 @@ final class Scratchpad: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     /// The page saves its blocks whenever they change (including the user's edits), copies, and closes through here.
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         MainActor.assumeIsolated {
+            // WebKit also exposes these handlers to the sandboxed frames that run the model's drawing code.
+            guard message.frameInfo.isMainFrame else { return }
             let body = message.body as? String ?? ""
             switch message.name {
             case "changed":

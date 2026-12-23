@@ -51,12 +51,18 @@ enum Config {
     static let dataDir: URL = {
         let dir: URL
         if let custom = value("DSHIFT_DATA_DIR") {
-            dir = URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+            let base = URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+            // Both installed apps read the same ~/.config/dshift/.env, and must not end up sharing data through it.
+            dir =
+                AppVariant.current.isDev
+                ? base.appendingPathComponent(AppVariant.current.dataFolderName, isDirectory: true) : base
         } else {
             dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("DShift", isDirectory: true)
+                .appendingPathComponent(AppVariant.current.dataFolderName, isDirectory: true)
         }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Private when created, since a custom folder may sit somewhere other users can read.
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return dir
     }()
 
@@ -67,11 +73,15 @@ enum Config {
         return dir
     }
 
-    private static var dotenvFiles: [URL] {
-        [
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".env"),
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/dshift/.env"),
-        ]
+    private static let dotenvFiles = dotenvFiles(
+        variant: .current, workingDirectory: FileManager.default.currentDirectoryPath)
+
+    /// Only `swift run` reads `./.env`. An installed app started from a terminal would otherwise trust the `.env` of
+    /// whatever folder it was started in, and `DSHIFT_CODEX_PATH` names a program to run.
+    static func dotenvFiles(variant: AppVariant, workingDirectory: String) -> [URL] {
+        let shared = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/dshift/.env")
+        if variant.isBundled { return [shared] }
+        return [URL(fileURLWithPath: workingDirectory).appendingPathComponent(".env"), shared]
     }
 
     private static func cachedKeychainValue(_ name: String) -> String? {

@@ -294,10 +294,11 @@ private struct ApprovalCard: View {
                 IconButton(systemName: "xmark", help: "Deny", action: onDismiss)
             }
             if !detail.isEmpty {
+                // Never cut off: this is the text the user is approving.
                 Text(detail)
                     .scaledFont(12)
                     .foregroundStyle(.secondary)
-                    .lineLimit(6)
+                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -488,7 +489,7 @@ struct TaskRow: View {
         .padding(.bottom, 10)
     }
 
-    private var task: String { entry.input["task"] as? String ?? "Computer task" }
+    private var task: String { ComputerUseTool.task(in: entry.input) }
 }
 
 private struct StatusPill: View {
