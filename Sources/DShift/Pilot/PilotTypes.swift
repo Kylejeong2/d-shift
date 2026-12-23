@@ -135,6 +135,7 @@ struct PilotObservation {
 @MainActor
 protocol PilotEnvironment: AnyObject {
     func observe(includeImage: Bool) async throws -> PilotObservation
+    func inspect(for action: PilotAction) async -> PilotObservation
     func perform(_ action: PilotAction) async throws
     func settle() async
 }
@@ -157,7 +158,7 @@ struct PilotToolResult {
 
 enum PilotInput {
     case user(text: String, jpeg: Data?)
-    case toolResults([PilotToolResult])
+    case toolResults([PilotToolResult], userText: String?)
 }
 
 @MainActor
