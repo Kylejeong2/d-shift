@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import DShift
@@ -67,42 +68,6 @@ struct ChatArchiveTests {
         #expect(ChatArchive.list(in: dir).isEmpty)
     }
 
-    @MainActor
-    @Test func benchmarkSaveMainActorBlocking() {
-        let dir = ChatArchiveTestFixture.makeTempDir()
-        defer { ChatArchiveTestFixture.removeDir(dir) }
-
-        let payload = ChatArchiveTestFixture.makeLargePayload(imageCount: 5)
-        let attachmentBytes = payload.attachments.map(\.jpeg.count)
-        let clock = ContinuousClock()
-        var samples: [Double] = []
-        var lastChatID = ChatArchiveTestFixture.makeChat().id
-
-        for run in 0..<5 {
-            let chat = ChatArchiveTestFixture.makeChat(
-                title: "Bench \(run)",
-                updatedAtSeconds: 1_700_000_000 + Double(run),
-                entries: [
-                    SavedChat.Entry(
-                        kind: .user, text: "Analyze these", attachmentIDs: payload.attachments.map(\.id)),
-                    SavedChat.Entry(kind: .assistant, text: "Done."),
-                ]
-            )
-            lastChatID = chat.id
-            let elapsed = clock.measure {
-                ChatArchive.save(chat, apiMessages: payload.apiMessages, attachments: payload.attachments, in: dir)
-            }
-            samples.append(ChatArchiveTestFixture.durationMilliseconds(elapsed))
-        }
-
-        ChatArchive.flush()
-        #expect(ChatArchive.apiMessages(for: lastChatID, in: dir).count == 2)
-
-        let avgMs = samples.reduce(0, +) / Double(samples.count)
-        print(
-            "[BENCH] save_main_actor_blocking_ms avg=\(avgMs) samples=\(samples) attachment_bytes=\(attachmentBytes)")
-    }
-
     @Test func listAsyncSeesPendingQueuedSaves() async {
         let dir = ChatArchiveTestFixture.makeTempDir()
         defer { ChatArchiveTestFixture.removeDir(dir) }
@@ -117,45 +82,32 @@ struct ChatArchiveTests {
         #expect(listed.map(\.id) == [newer.id, older.id])
     }
 
-    @MainActor
-    @Test func benchmarkList50ChatsMainActorBlocking() async {
+    @Test func oneDamagedChatDoesNotHideTheRest() throws {
         let dir = ChatArchiveTestFixture.makeTempDir()
         defer { ChatArchiveTestFixture.removeDir(dir) }
+        let chat = ChatArchiveTestFixture.makeChat()
+        ChatArchive.save(chat, apiMessages: [], attachments: [], in: dir)
+        ChatArchive.flush()
+        for name in ["broken", "empty"] {
+            try TestFS.createDirectory(TestFS.child(name, in: dir))
+        }
+        try TestFS.writeUTF8("{\"id\":", to: TestFS.child("broken/chat.json", in: dir))
+        try TestFS.writeUTF8("[{", to: TestFS.child("\(chat.id)/api.json", in: dir))
 
-        for index in 0..<50 {
-            let chat = ChatArchiveTestFixture.makeChat(
-                title: "History chat \(index)",
-                updatedAtSeconds: 1_700_000_000 + Double(index * 10)
-            )
-            ChatArchive.save(chat, apiMessages: [], attachments: [], in: dir)
+        #expect(ChatArchive.list(in: dir).map(\.id) == [chat.id])
+        #expect(ChatArchive.apiMessages(for: chat.id, in: dir).isEmpty)
+        #expect(ChatArchive.attachment(UUID(), in: chat.id, directory: dir) == nil)
+    }
+
+    @Test func savingAgainReplacesTheChat() {
+        let dir = ChatArchiveTestFixture.makeTempDir()
+        defer { ChatArchiveTestFixture.removeDir(dir) }
+        let id = UUID()
+        for title in ["Before", "After"] {
+            ChatArchive.save(
+                ChatArchiveTestFixture.makeChat(id: id, title: title), apiMessages: [], attachments: [], in: dir)
         }
         ChatArchive.flush()
-
-        let clock = ContinuousClock()
-        var syncSamples: [Double] = []
-        for _ in 0..<5 {
-            let elapsed = clock.measure {
-                let listed = ChatArchive.list(in: dir)
-                #expect(listed.count == 50)
-            }
-            syncSamples.append(ChatArchiveTestFixture.durationMilliseconds(elapsed))
-        }
-
-        var asyncSamples: [Double] = []
-        for _ in 0..<5 {
-            var task: Task<[SavedChat], Never>!
-            let elapsed = clock.measure {
-                task = Task { await ChatArchive.listAsync(in: dir) }
-            }
-            asyncSamples.append(ChatArchiveTestFixture.durationMilliseconds(elapsed))
-            let listed = await task.value
-            #expect(listed.count == 50)
-        }
-
-        let syncAvgMs = syncSamples.reduce(0, +) / Double(syncSamples.count)
-        let asyncAvgMs = asyncSamples.reduce(0, +) / Double(asyncSamples.count)
-        print(
-            "[BENCH] list_sync_main_actor_blocking_ms avg=\(syncAvgMs) samples=\(syncSamples)"
-                + " | list_async_main_actor_blocking_ms avg=\(asyncAvgMs) samples=\(asyncSamples)")
+        #expect(ChatArchive.list(in: dir).map(\.title) == ["After"])
     }
 }

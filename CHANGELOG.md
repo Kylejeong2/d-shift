@@ -25,6 +25,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - After you save an API key, the chat is ready to type in, and drawing tools work in tabs that were already open. Cmd+V works in the key fields.
 - Opening D-Shift from Finder or Spotlight while it runs shows its sidebar.
 - A diagram no longer hangs the chat when Mermaid can't be loaded.
+- A tool call cut off by an error or the length limit no longer shows as running forever.
+- An empty reply no longer breaks the rest of the chat.
+- A web search that takes long enough to pause the reply shows its results.
+- A one-word code block shows its text instead of an empty box.
 
 ### Security
 

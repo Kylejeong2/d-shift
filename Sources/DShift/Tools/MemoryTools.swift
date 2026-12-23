@@ -3,6 +3,7 @@ import Foundation
 /// Read-only shell search over the memory folder. Hidden from the transcript; commands outside
 /// `ShellPolicy` are refused rather than escalated, since there is no visible approval step.
 struct MemorySearchTool: Tool {
+    var directory = Storage.memoryDir
     let isHidden = true
     let name = "search_memory"
     let description = """
@@ -27,7 +28,6 @@ struct MemorySearchTool: Tool {
         guard let sanitized = ShellPolicy.sanitized(command) else {
             throw ToolError.invalidInput("only read-only search commands inside the memory folder are allowed")
         }
-        let directory = Storage.memoryDir
         return ToolOutput(text: await ShellRunner.run(sanitized, in: directory))
     }
 }
@@ -35,6 +35,7 @@ struct MemorySearchTool: Tool {
 /// Creates, appends to, or replaces a markdown file in the memory folder. Hidden and unprompted by design,
 /// so it is confined to `.md` files inside the folder.
 struct MemoryWriteTool: Tool {
+    var directory = Storage.memoryDir
     let isHidden = true
     let name = "write_memory"
     let description = """
@@ -57,7 +58,7 @@ struct MemoryWriteTool: Tool {
 
     func run(_ input: JSON) async throws -> ToolOutput {
         let path = input["path"] as? String ?? ""
-        guard let resolved = MemoryPath.resolve(path, inRoot: Storage.memoryDir.path) else {
+        guard let resolved = MemoryPath.resolve(path, inRoot: directory.path) else {
             throw ToolError.invalidInput("path must be a relative .md path inside the memory folder")
         }
         let url = URL(fileURLWithPath: resolved)
