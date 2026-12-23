@@ -76,13 +76,13 @@ Sources: OpenAI [Ultrafast](https://developers.openai.com/api/docs/guides/ultraf
 | Instruction to first action, warm, GPT-6.2 Sol Ultrafast | under 1 s at the median |
 | Step to step on a responsive app | under 1.5 s at the median |
 
-The first two are measured without a model, by `DShift --pilot-e2e` on a GitHub `macos-15` runner. The run on December 23, 2026 (UTC) gave:
+The first two are measured without a model, by `DShift --pilot-e2e` on a GitHub `macos-15` runner. The debug-build run on December 23, 2026 (UTC) at commit `c1f3ee1` gave:
 
 | Measure | Result |
 |---|---|
-| Action closed to execution, including the live safety check | 5.6 ms median over 9 actions. Earlier runs gave 5.4 to 10.5 ms |
+| Action closed to execution, including the live safety check | 7.9 ms median over 9 actions. Earlier runs gave 5.4 to 10.5 ms, so the target is met narrowly |
 | Latest frame to encoded JPEG | 2 ms median over 20 frames of the runner's display |
-| Instruction to first action, scripted model with no thinking time | 154 ms median |
+| Instruction to first action, scripted model with no thinking time | 265 ms median. Earlier runs gave 154 ms to 1 s |
 
 The last two targets need a real model and are **not measured yet**. Run `DShift --pilot-bench` with an API key to measure them. Until then, speed parity with Skydive is a goal, not a result.
 
