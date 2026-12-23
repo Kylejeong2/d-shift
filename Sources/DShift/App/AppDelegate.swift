@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var shiftMonitor: DoubleShiftMonitor!
     private var appshotMonitor: ModifierChordMonitor!
     private var statusItem: NSStatusItem!
+    private var pilot: PilotController!
+    private var pilotMonitor: DoubleTapMonitor!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -21,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await self?.sidebar.appshot() }
         }
         appshotMonitor.start()
+        pilot = PilotController()
+        pilotMonitor = DoubleTapMonitor(marker: PilotHands.eventMarker) { [weak self] in self?.pilot.toggle() }
+        pilotMonitor.start()
         setUpStatusItem()
         setUpEditMenu()
     }
@@ -52,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Don't leave a Codex computer-use run behind when D-Shift quits mid-task.
     func applicationWillTerminate(_ notification: Notification) {
+        pilot?.shutDown()
         ChatArchive.flush()
         CodexProcessTree.shutDownAll()
     }
@@ -61,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.image = NSImage(systemSymbolName: "shift", accessibilityDescription: "D-Shift")
         let menu = NSMenu()
         menu.addItem(withTitle: "Toggle Sidebar (Shift Shift)", action: #selector(toggleSidebar), keyEquivalent: "")
+            .target = self
+        menu.addItem(withTitle: "Toggle Pilot (Option Option)", action: #selector(togglePilot), keyEquivalent: "")
             .target = self
         menu.addItem(withTitle: "Open Memory Folder", action: #selector(openMemory), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Open Feedback Folder", action: #selector(openFeedback), keyEquivalent: "").target =
@@ -74,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleSidebar() { sidebar.toggle() }
+    @objc private func togglePilot() { pilot.toggle() }
     @objc private func openMemory() { NSWorkspace.shared.open(Storage.memoryDir) }
     @objc private func openFeedback() { NSWorkspace.shared.open(Feedback.dir) }
 
@@ -87,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.messageText = "OpenAI API Key"
         alert.informativeText =
-            "Used only for drawing on your screen (GPT-6.1 Sol Ultrafast). Open a new chat tab after saving. Leave empty to remove."
+            "Used for Pilot mode, its voice input, and drawing on your screen. Open a new chat tab after saving. Leave empty to remove."
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         alert.accessoryView = field
         alert.addButton(withTitle: "Save")

@@ -1,0 +1,77 @@
+import AppKit
+import Testing
+
+@testable import DShift
+
+struct PilotStageTests {
+    private let main = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    private let right = CGRect(x: 1440, y: -180, width: 1920, height: 1080)
+    private let above = CGRect(x: -200, y: 900, width: 1600, height: 1000)
+    private var layout: PilotScreenLayout { PilotScreenLayout(screens: [main, right, above]) }
+
+    @Test func convertsTopLeftPointsOnEveryDisplay() {
+        #expect(layout.toLocal(CGPoint(x: 10, y: 20), screen: main) == CGPoint(x: 10, y: 880))
+        #expect(layout.toLocal(CGPoint(x: 1440, y: 0), screen: right) == CGPoint(x: 0, y: 1080))
+        #expect(layout.toLocal(CGPoint(x: -200, y: -1000), screen: above) == CGPoint(x: 0, y: 1000))
+    }
+
+    @Test func convertsFramesByTheirBottomEdge() {
+        let frame = CGRect(x: 1500, y: 100, width: 200, height: 50)
+        #expect(layout.toAppKit(frame) == CGRect(x: 1500, y: 750, width: 200, height: 50))
+        #expect(layout.toLocal(frame, screen: right) == CGRect(x: 60, y: 930, width: 200, height: 50))
+    }
+
+    @Test func picksTheDisplayHoldingTheFrame() {
+        #expect(layout.screenIndex(for: CGRect(x: 100, y: 100, width: 50, height: 50)) == 0)
+        #expect(layout.screenIndex(for: CGRect(x: 1430, y: 100, width: 200, height: 50)) == 1)
+        #expect(layout.screenIndex(for: CGRect(x: 0, y: -500, width: 10, height: 10)) == 2)
+        #expect(layout.screenIndex(for: CGRect(x: 9000, y: 9000, width: 10, height: 10)) == nil)
+    }
+
+    @Test func glideNeverExceedsItsLimit() {
+        #expect(PilotScreenLayout.glideDuration(from: .zero, to: .zero) == 0)
+        #expect(PilotScreenLayout.glideDuration(from: .zero, to: CGPoint(x: 100, y: 0)) < 0.12)
+        #expect(PilotScreenLayout.glideDuration(from: .zero, to: CGPoint(x: 9000, y: 9000)) == 0.12)
+    }
+
+    @Test func arrowsAndLabelsStayOnTheDisplay() {
+        let size = CGSize(width: 200, height: 40)
+        for origin in [CGPoint(x: 0, y: 0), CGPoint(x: 1400, y: 860), CGPoint(x: 0, y: 860), CGPoint(x: 700, y: 400)] {
+            let target = CGRect(origin: origin, size: CGSize(width: 40, height: 40))
+            let arrow = PilotScreenLayout.arrow(to: target, in: main)
+            #expect(main.contains(arrow.tail) && main.contains(arrow.tip))
+            for above in [true, false] {
+                let label = PilotScreenLayout.labelFrame(size: size, around: target, in: main, above: above)
+                #expect(main.contains(label))
+                #expect(!label.intersects(target))
+            }
+        }
+    }
+
+    @Test func approvalNeedsADeliberateFreshReturn() {
+        func answer(
+            _ keyCode: UInt16, flags: NSEvent.ModifierFlags = [], isRepeat: Bool = false, elapsed: TimeInterval = 1
+        ) -> Bool? {
+            PilotApprovalKey.answer(keyCode: keyCode, flags: flags, isRepeat: isRepeat, elapsed: elapsed)
+        }
+        #expect(answer(36) == true)
+        #expect(answer(76, flags: .numericPad) == true)
+        #expect(answer(53, elapsed: 0) == false)
+        #expect(answer(36, elapsed: 0.1) == nil)
+        #expect(answer(36, isRepeat: true) == nil)
+        #expect(answer(36, flags: .command) == nil)
+        #expect(answer(0) == nil)
+    }
+
+    @MainActor @Test func submittingTrimsAndClearsTheDraft() {
+        let state = PilotViewState()
+        var submitted: [String] = []
+        state.onSubmit = { submitted.append($0) }
+        state.input = "  \n"
+        state.submit()
+        state.input = " open Notes "
+        state.submit()
+        #expect(submitted == ["open Notes"])
+        #expect(state.input.isEmpty)
+    }
+}
