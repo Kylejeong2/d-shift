@@ -192,8 +192,10 @@ final class PilotEndToEnd {
     private func session(on server: PilotScriptServer) async throws -> PilotSession {
         let url = try await server.start()
         sandbox.activate()
+        let environment = PilotMac()
+        await environment.start()
         let session = PilotSession(
-            environment: PilotMac(), model: PilotModels.all[0],
+            environment: environment, model: PilotModels.all[0],
             makeTransport: {
                 PilotSocketTransport(
                     model: $0, instructions: PilotPrompt.instructions, tools: PilotPrompt.tools, apiKey: "sandbox",

@@ -63,9 +63,9 @@ final class PilotFixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate, 
         let scroll = NSScrollView(frame: NSRect(x: 20, y: 80, width: 260, height: 220))
         notes.setAccessibilityLabel("Notes")
         notes.delegate = self
-        notes.isVerticallyResizable = true
-        notes.minSize = NSSize(width: 260, height: 600)
         scroll.documentView = notes
+        notes.isVerticallyResizable = false
+        notes.setFrameSize(NSSize(width: 240, height: 600))
         scroll.hasVerticalScroller = true
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
@@ -81,6 +81,15 @@ final class PilotFixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate, 
         send.frame = NSRect(x: 140, y: 20, width: 100, height: 32)
 
         [name, secret, scroll, canvas, save, send].forEach(content.addSubview)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem())
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        menu.addItem(editItem)
+        NSApp.mainMenu = menu
+
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
