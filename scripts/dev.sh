@@ -6,7 +6,7 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
-binary=".build/arm64-apple-macosx/debug/DShift"
+binary="$(swift build --show-bin-path)/DShift"
 app_pid=""
 
 fingerprint() {
@@ -32,10 +32,16 @@ build_and_restart() {
   stop_app
   # D-Shift refuses to start while another copy runs (see SingleInstance.swift), so stop whichever copy holds the
   # lock, even one started from another checkout.
+  # Ask who has the lock open instead of trusting the pid written in it, which outlives the process and gets reused.
   local lock="${TMPDIR%/}/dshift.lock" running
-  if running=$(cat "$lock" 2>/dev/null) && [[ -n "$running" ]] && kill "$running" 2>/dev/null; then
-    while kill -0 "$running" 2>/dev/null; do sleep 0.1; done
-  fi
+  for running in $(lsof -t "$lock" 2>/dev/null); do
+    [[ "$(ps -o comm= -p "$running")" == */DShift ]] || continue
+    kill "$running" 2>/dev/null
+    for _ in {1..50}; do
+      kill -0 "$running" 2>/dev/null || break
+      sleep 0.1
+    done
+  done
   "$binary" &
   app_pid=$!
   echo "[dev] running pid $app_pid"

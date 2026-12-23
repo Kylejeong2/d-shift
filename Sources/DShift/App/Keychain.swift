@@ -3,7 +3,7 @@ import Security
 
 /// Generic-password storage in the login keychain, used for the API key in the downloadable app.
 enum Keychain {
-    private static let service = "com.kylejeong2.dshift"
+    private static let service = AppVariant.current.keychainService
 
     static func read(_ account: String) -> String? {
         let query: [String: Any] = [

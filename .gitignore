@@ -15,6 +15,11 @@ xcuserdata/
 /data/
 /memory/
 /history/
+/logs/
+/feedback/
+/codex/
+/chats/
+/scratchpad.json
 *.jsonl
 
 # macOS

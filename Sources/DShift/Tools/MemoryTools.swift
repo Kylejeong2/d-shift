@@ -24,11 +24,11 @@ struct MemorySearchTool: Tool {
 
     func run(_ input: JSON) async throws -> ToolOutput {
         let command = input["command"] as? String ?? ""
-        guard ShellPolicy.isReadOnlyWithinFolder(command) else {
+        guard let sanitized = ShellPolicy.sanitized(command) else {
             throw ToolError.invalidInput("only read-only search commands inside the memory folder are allowed")
         }
         let directory = Storage.memoryDir
-        return await Task.detached { ToolOutput(text: ShellRunner.run(command, in: directory)) }.value
+        return ToolOutput(text: await ShellRunner.run(sanitized, in: directory))
     }
 }
 
@@ -61,7 +61,7 @@ struct MemoryWriteTool: Tool {
             throw ToolError.invalidInput("path must be a relative .md path inside the memory folder")
         }
         let url = URL(fileURLWithPath: resolved)
-        let content = input["content"] as? String ?? ""
+        let content = FetchableLinks.restored(in: input["content"] as? String ?? "")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         if input["mode"] as? String == "replace" || !FileManager.default.fileExists(atPath: url.path) {
@@ -69,10 +69,10 @@ struct MemoryWriteTool: Tool {
         } else {
             let handle = try FileHandle(forWritingTo: url)
             defer { try? handle.close() }
-            handle.seekToEndOfFile()
-            handle.write(Data(("\n" + content).utf8))
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(("\n" + content).utf8))
         }
         Memory.invalidateCache()
-        return ToolOutput(text: "Saved \(path).")
+        return ToolOutput(text: "Saved.")
     }
 }

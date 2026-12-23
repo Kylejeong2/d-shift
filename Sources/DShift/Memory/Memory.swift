@@ -16,7 +16,8 @@ enum Memory {
     private static let maxListedFiles = 200
 
     private struct CacheEntry {
-        let dirStamp: FileStamp?
+        /// Every folder, because adding a file to `people/` changes only that folder's stamp.
+        let folderStamps: [String: FileStamp?]
         let profileStamp: FileStamp?
         let overview: String
     }
@@ -28,17 +29,21 @@ enum Memory {
         let standardized = dir.standardizedFileURL
         let key = standardized.path
         let profileURL = standardized.appendingPathComponent("me.md")
-        let dirStamp = FileStamp.forPath(key)
         let profileStamp = FileStamp.forPath(profileURL.path)
 
         cacheLock.lock()
-        if let entry = cache[key], entry.dirStamp == dirStamp, entry.profileStamp == profileStamp {
-            cacheLock.unlock()
-            return entry.overview
-        }
+        let cached = cache[key]
         cacheLock.unlock()
+        if let cached, cached.profileStamp == profileStamp,
+            cached.folderStamps.allSatisfy({ FileStamp.forPath($0.key) == $0.value })
+        {
+            return cached.overview
+        }
 
         let profile = (try? String(contentsOf: profileURL, encoding: .utf8)) ?? ""
+        // Stamped before listing, so a file added in between makes the entry stale rather than hiding the file.
+        let folderStamps = Dictionary(
+            uniqueKeysWithValues: ([key] + subfolders(of: standardized)).map { ($0, FileStamp.forPath($0)) })
         let files = markdownFiles(in: standardized)
         let listing =
             files.prefix(maxListedFiles).joined(separator: "\n")
@@ -46,7 +51,7 @@ enum Memory {
         let overview = "## me.md\n\(profile)\n\n## Files\n\(listing)"
 
         cacheLock.lock()
-        cache[key] = CacheEntry(dirStamp: dirStamp, profileStamp: profileStamp, overview: overview)
+        cache[key] = CacheEntry(folderStamps: folderStamps, profileStamp: profileStamp, overview: overview)
         cacheLock.unlock()
         return overview
     }
@@ -69,6 +74,12 @@ enum Memory {
         for (name, contents) in seeds where !fileManager.fileExists(atPath: dir.appendingPathComponent(name).path) {
             try? contents.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
+    }
+
+    private static func subfolders(of dir: URL) -> [String] {
+        guard let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey])
+        else { return [] }
+        return enumerator.compactMap { $0 as? URL }.filter(\.hasDirectoryPath).map(\.path)
     }
 
     private static func markdownFiles(in dir: URL) -> [String] {
@@ -112,17 +123,39 @@ enum ChatHistory {
 
 enum MemoryPath {
     /// Resolves a model-supplied relative path to a markdown file inside `rootPath`, or nil if it would escape it.
-    /// Symlinks are resolved so a link inside the folder can't point writes elsewhere.
+    /// Paths through a symlink are refused, including a linked file, so a link inside the folder can't point writes
+    /// elsewhere.
     static func resolve(_ relativePath: String, inRoot rootPath: String) -> String? {
         let trimmed = relativePath.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~") else { return nil }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~"), !trimmed.contains(":")
+        else { return nil }
         let root = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
         let url = root.appendingPathComponent(trimmed).standardizedFileURL
-        let resolvedRoot = root.resolvingSymlinksInPath().path
         guard url.pathExtension == "md",
             url.path.hasPrefix(root.path + "/"),
-            url.deletingLastPathComponent().resolvingSymlinksInPath().path.hasPrefix(resolvedRoot)
+            !hasSymlink(from: root, to: url)
         else { return nil }
         return url.path
+    }
+
+    private static func hasSymlink(from root: URL, to url: URL) -> Bool {
+        var current = url
+        while current.path.count > root.path.count {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: current.path)) != nil { return true }
+            current.deleteLastPathComponent()
+        }
+        return false
+    }
+}
+
+/// Claude's hosted web_fetch opens any link that already appeared in the conversation, tool results included. If a tool
+/// echoed back a link the model wrote, injected instructions could put private text in that link and have it fetched. So
+/// links in tool results and in the memory overview are disarmed, and re-armed when the model saves the text to memory.
+enum FetchableLinks {
+    static func disarmed(in text: String) -> String {
+        text.replacingOccurrences(of: "://", with: "[:]//", options: .literal)
+    }
+    static func restored(in text: String) -> String {
+        text.replacingOccurrences(of: "[:]//", with: "://", options: .literal)
     }
 }

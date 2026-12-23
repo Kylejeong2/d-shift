@@ -18,6 +18,9 @@ Especially interesting:
 ## Known limitations
 
 - Screen context and memory overviews are sent to the Anthropic API by design. See the Privacy section of the README.
-- `use_computer` lets Codex operate any app. It always asks for approval and shows the full task; read it before clicking Allow, especially if the request came from content on your screen.
+- With an OpenAI key set, `draw_on_screen` sends the focused window's text and a screenshot to OpenAI.
+- `use_computer` lets Codex operate any app. It asks for approval and shows the full task, unless auto mode is on; read it before clicking Allow, especially if the request came from content on your screen.
 - Memory is written automatically, so on-screen content could influence what gets saved (memory poisoning). Writes are confined to markdown in the memory folder.
+- `web_fetch` runs without approval. Links in tool results are disarmed so the model can't fetch an address it made up, but links that were on your screen can be opened.
+- Other programs running as you can read D-Shift's files and change its preferences, including auto mode.
 - Release builds are ad-hoc signed, not notarized. Download them only from this repository's Releases page.

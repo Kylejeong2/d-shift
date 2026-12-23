@@ -7,6 +7,31 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `use_computer` tool: hands a task to Codex (`codex exec`), which operates your apps in the background with its computer-use agent. Every task needs approval, shows live progress, and returns Codex's summary. Offered only when the Codex CLI is installed.
+- D-Shift Dev: a debug build with its own icon, permissions, API keys, and data, installable next to D-Shift. Opening one quits the other. Releases now include both, with SHA-256 checksums.
+- `scripts/app.sh` builds, installs, opens, stops, and uninstalls either app.
+
+### Changed
+
+- Installed apps no longer read `.env` from the folder they were started in. Use `~/.config/dshift/.env` or the in-app key setup. `swift run` still reads it.
+- On-screen drawings can load only fixed versions of three.js, D3, and Chart.js.
+- Logs record the size of tool results and Codex tasks instead of their text, and only the last few Codex run logs are kept.
+
+### Fixed
+
+- `/clear` during a reply could crash the app or bring the cleared chat back.
+- Stop now also skips tool calls that hadn't started yet.
+- Memory files added or renamed inside a subfolder show up without restarting.
+- After you save an API key, the chat is ready to type in, and drawing tools work in tabs that were already open. Cmd+V works in the key fields.
+- Opening D-Shift from Finder or Spotlight while it runs shows its sidebar.
+- A diagram no longer hangs the chat when Mermaid can't be loaded.
+
+### Security
+
+- Memory search can no longer be tricked into running other programs, or reading or writing outside the memory folder. Anyone on 0.2.0 or earlier should update.
+- Diagrams can't contact other servers, and drawings in the scratchpad can't use the clipboard or overwrite the saved pad.
+- The approval card shows the whole computer-use task.
+- Password field values are left out of the accessibility text, window titles can't pose as your message, and only web and mail links in replies open.
+- Test modes that could borrow D-Shift's permissions are no longer in installed apps.
 
 ## [0.2.0] - 2026-10-02
 
