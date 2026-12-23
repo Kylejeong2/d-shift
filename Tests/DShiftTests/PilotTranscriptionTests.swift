@@ -58,8 +58,8 @@ struct PilotTranscriptionTests {
         #expect(turns.apply(.committed(itemID: "a")).isEmpty)
         #expect(turns.apply(.committed(itemID: "b")).isEmpty)
         #expect(turns.apply(.completed(itemID: "b", transcript: "second")).isEmpty)
-        #expect(turns.apply(.completed(itemID: "a", transcript: "first")) == ["first", "second"])
-        #expect(turns.partial.isEmpty)
+        #expect(turns.apply(.completed(itemID: "a", transcript: "first")).map(\.text) == ["first", "second"])
+        #expect(turns.open.isEmpty)
     }
 
     @Test func completionWaitsForItsCommit() {
@@ -67,27 +67,27 @@ struct PilotTranscriptionTests {
         #expect(turns.apply(.completed(itemID: "b", transcript: "second")).isEmpty)
         #expect(turns.apply(.committed(itemID: "a")).isEmpty)
         #expect(turns.apply(.committed(itemID: "b")).isEmpty)
-        #expect(turns.apply(.completed(itemID: "a", transcript: "first")) == ["first", "second"])
+        #expect(turns.apply(.completed(itemID: "a", transcript: "first")).map(\.text) == ["first", "second"])
     }
 
-    @Test func partialAccumulatesAndClears() {
+    @Test func openSegmentsGrowAndClear() {
         var turns = PilotTranscription.Turns()
         _ = turns.apply(.delta(itemID: "a", text: "Open "))
         _ = turns.apply(.delta(itemID: "a", text: "Mail"))
-        #expect(turns.partial == "Open Mail")
+        #expect(turns.open.map(\.text) == ["Open Mail"])
         _ = turns.apply(.committed(itemID: "a"))
         _ = turns.apply(.delta(itemID: "b", text: "then"))
-        #expect(turns.partial == "Open Mail then")
-        #expect(turns.apply(.completed(itemID: "a", transcript: "Open Mail.")) == ["Open Mail."])
-        #expect(turns.partial == "then")
+        #expect(turns.open.map(\.text) == ["Open Mail", "then"])
+        #expect(turns.apply(.completed(itemID: "a", transcript: "Open Mail.")).map(\.text) == ["Open Mail."])
+        #expect(turns.open.map(\.text) == ["then"])
     }
 
     @Test func failedAndEmptyTurnsDoNotBlockLaterOnes() {
         var turns = PilotTranscription.Turns()
         for id in ["a", "b", "c"] { _ = turns.apply(.committed(itemID: id)) }
         #expect(turns.apply(.completed(itemID: "c", transcript: "third")).isEmpty)
-        #expect(turns.apply(.failed(itemID: "a", message: "x")).isEmpty)
-        #expect(turns.apply(.completed(itemID: "b", transcript: " ")) == ["third"])
+        #expect(turns.apply(.failed(itemID: "a", message: "x")).map(\.text) == [""])
+        #expect(turns.apply(.completed(itemID: "b", transcript: " ")).map(\.text) == ["", "third"])
     }
 
     @Test func outboxMergesAudioThenCommits() throws {

@@ -108,6 +108,92 @@ struct PilotSessionTests {
         #expect(!transport.isClosed)
     }
 
+    @Test func actsOnTheFirstTaskWhileTheUserIsStillTalking() async throws {
+        let session = makeSession()
+        session.isTalking = true
+        session.hear("Still talking: \"make it bold\"")
+        try await wait { transport.sent.count == 1 }
+        #expect(session.phase == .listening)
+        transport.emit(.responseStarted(id: "a"), .callStarted(callID: "a", name: "act"))
+        transport.emit(.callArguments(callID: "a", delta: #"{"actions":[{"do":"press","element":1}"#))
+        try await wait { environment.performed == [.press(element: 1)] }
+        session.hear("Still talking: \"and then\"")
+        transport.emit(.callFinished(callID: "a", arguments: #"{"actions":[{"do":"press","element":1}]}"#))
+        transport.finishResponse("a")
+        try await wait { transport.sent.count == 2 }
+        guard case .toolResults(_, let userText) = transport.sent[1] else { return #expect(Bool(false)) }
+        #expect(userText == "Still talking: \"and then\"")
+        #expect(transport.steers.isEmpty)
+        #expect(environment.performed.count == 1)
+        session.stop()
+    }
+
+    @Test func waitsForMoreWordsAndKeepsTheRunOpen() async throws {
+        var messages: [String] = []
+        let session = makeSession()
+        session.onMessage = { messages.append($0) }
+        session.isTalking = true
+        session.hear("one")
+        try await wait { transport.sent.count == 1 }
+        transport.emit(.responseStarted(id: "a"), .text("-"))
+        transport.finishResponse("a")
+        try await wait { environment.observations == 2 }
+        #expect(session.isRunning && session.phase == .listening && messages.isEmpty)
+        session.hear("two")
+        try await wait { transport.sent.count == 2 }
+        guard case .user(let text, _) = transport.sent[1] else { return #expect(Bool(false)) }
+        #expect(text == "two\n\n" + PilotPrompt.unchanged)
+        #expect(environment.observations == 2)
+        transport.emit(.responseStarted(id: "b"), .text("-"))
+        transport.finishResponse("b")
+        try await wait { environment.observations == 3 }
+        session.isTalking = false
+        try await wait { transport.sent.count == 3 }
+        transport.emit(.responseStarted(id: "c"), .text("-"))
+        transport.finishResponse("c")
+        try await wait { session.phase == .idle }
+        #expect(!session.isRunning)
+    }
+
+    @Test func reconnectingRepeatsEverythingTheUserSaid() async throws {
+        let second = FakeTransport()
+        var made = 0
+        let session = PilotSession(
+            environment: environment, model: PilotModels.all[0],
+            makeTransport: { [transport] _ in
+                made += 1
+                return made == 1 ? transport : second
+            })
+        session.warmUp()
+        session.isTalking = true
+        session.hear("one")
+        try await wait { transport.sent.count == 1 }
+        transport.emit(.responseStarted(id: "a"), .text("-"))
+        transport.finishResponse("a")
+        try await wait { environment.observations == 2 }
+        session.hear("two")
+        try await wait { transport.sent.count == 2 }
+        transport.close()
+        try await wait { second.sent.count == 1 }
+        guard case .user(let text, _) = second.sent[0] else { return #expect(Bool(false)) }
+        #expect(text.hasPrefix("one\ntwo\n\n<observation app="))
+        session.stop()
+    }
+
+    @Test func stoppingMidSentenceSendsNothingMore() async throws {
+        let session = makeSession()
+        session.isTalking = true
+        session.hear("one")
+        try await wait { transport.sent.count == 1 }
+        transport.emit(.responseStarted(id: "a"), .text("-"))
+        transport.finishResponse("a")
+        try await wait { environment.observations == 2 }
+        session.stop()
+        session.isTalking = false
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(transport.sent.count == 1 && !session.isRunning)
+    }
+
     @Test func declinedActionNeverRunsAndHaltsTheBatch() async throws {
         let session = makeSession()
         session.submit("clean up")

@@ -27,6 +27,7 @@
                 try await runner.neverTypesIntoPasswordFields()
                 try await runner.yieldsToTheUser()
                 try await runner.takesNewInstructions()
+                try await runner.actsWhileTheUserIsTalking()
                 await runner.measuresCapture()
             } catch {
                 runner.record("scenario completed", false, error.localizedDescription)
@@ -208,6 +209,45 @@
             _ = await eventually(6) { if case .finished = session.phase { true } else { false } }
             let heard = server.steeringMessages == ["Also check the notes"] || session.phase == .finished("Heard.")
             record("new instructions reach a running task", heard, "\(server.steeringMessages) \(session.phase)")
+        }
+
+        private func actsWhileTheUserIsTalking() async throws {
+            let server = try PilotScriptServer { _, seen in
+                if seen.contains("Finished talking") { return .init(text: "Both done.") }
+                if seen.contains("save it") {
+                    return .init(
+                        arguments: #"{"actions":[{"do":"press","element":\#(Self.element("Save", in: seen))}]}"#)
+                }
+                return .init(text: "-")
+            }
+            let savedBefore = state.saved
+            let session = try await session(on: server)
+            defer { end(session, server) }
+            var listener = PilotListener()
+            func hear(_ text: String, isFinal: Bool = false) {
+                let segment = [PilotTranscription.Segment(id: "a", text: text)]
+                let effects = listener.hear(
+                    open: isFinal ? [] : segment, final: isFinal ? segment : [],
+                    at: ProcessInfo.processInfo.systemUptime, in: .init(isRunning: session.isRunning))
+                session.isTalking = true
+                for case .speech(let piece, _) in effects {
+                    session.hear(PilotPrompt.speech(piece.text, isTalking: listener.isTalking))
+                }
+                session.isTalking = listener.isTalking
+            }
+            hear("I want you to")
+            try await Task.sleep(for: .milliseconds(700))
+            let waited = session.isRunning && session.metrics.actions == 0
+            hear("I want you to please save it and then")
+            let saved = await eventually(4) { self.state.saved == savedBefore + 1 }
+            record(
+                "acts while the user is still talking", waited && saved && listener.isTalking,
+                "\(session.phase) saved \(state.saved) \(server.haltReasons)")
+            hear("I want you to please save it and then tell me.", isFinal: true)
+            let finished = await eventually(6) { session.phase == .finished("Both done.") }
+            record(
+                "finishes once the sentence ends, without repeating", finished && state.saved == savedBefore + 1,
+                "\(session.phase) saved \(state.saved)")
         }
 
         private func session(on server: PilotScriptServer) async throws -> PilotSession {

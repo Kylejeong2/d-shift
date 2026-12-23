@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `use_computer` tool: hands a task to Codex (`codex exec`), which operates your apps in the background with its computer-use agent. Every task needs approval, shows live progress, and returns Codex's summary. Offered only when the Codex CLI is installed.
-- Pilot mode: double-tap Option and say or type what you want, and D-Shift operates your Mac in real time. Moving the mouse pauses it, and sending, deleting or buying needs your approval. Needs an OpenAI API key, or a DeepSeek or custom Responses API key for typed instructions.
+- Pilot mode: double-tap Option and say what you want, and D-Shift operates your Mac in real time. It starts on the first task while you're still talking, and answers aloud. Moving the mouse pauses it, and sending, deleting or buying needs your approval. Needs an OpenAI API key.
 - D-Shift Dev: a debug build with its own icon, permissions, API keys, and data, installable next to D-Shift. Opening one quits the other. Releases now include both, with SHA-256 checksums.
 - `scripts/app.sh` builds, installs, opens, stops, and uninstalls either app.
 

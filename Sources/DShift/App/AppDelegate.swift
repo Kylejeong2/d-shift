@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sidebar: SidebarController!
     private var shiftMonitor: DoubleShiftMonitor!
     private var appshotMonitor: ModifierChordMonitor!
@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .target = self
         menu.addItem(withTitle: "Toggle Pilot (Option Option)", action: #selector(togglePilot), keyEquivalent: "")
             .target = self
+        menu.addItem(pilotOptions())
         menu.addItem(withTitle: "Open Memory Folder", action: #selector(openMemory), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Open Feedback Folder", action: #selector(openFeedback), keyEquivalent: "").target =
             self
@@ -89,6 +90,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             withTitle: "Quit \(AppVariant.current.displayName)", action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q")
         statusItem.menu = menu
+    }
+
+    private func pilotOptions() -> NSMenuItem {
+        let options = NSMenu()
+        options.delegate = self
+        let item = NSMenuItem(title: "Pilot Options", action: nil, keyEquivalent: "")
+        item.submenu = options
+        return item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let speaks = menu.addItem(
+            withTitle: "Speak Replies", action: #selector(toggleSpokenReplies), keyEquivalent: "")
+        speaks.target = self
+        speaks.state = PilotSpeaker.isEnabled ? .on : .off
+        menu.addItem(.separator())
+        for model in PilotModels.all {
+            let item = menu.addItem(withTitle: model.title, action: #selector(selectPilotModel), keyEquivalent: "")
+            item.target = self
+            item.representedObject = model.id
+            item.state = model.id == pilot.model.id ? .on : .off
+        }
+    }
+
+    @objc private func toggleSpokenReplies() {
+        UserDefaults.standard.set(!PilotSpeaker.isEnabled, forKey: PilotSpeaker.enabledKey)
+    }
+
+    @objc private func selectPilotModel(_ sender: NSMenuItem) {
+        guard let model = PilotModels.all.first(where: { $0.id == sender.representedObject as? String }) else { return }
+        pilot.select(model)
     }
 
     @objc private func toggleSidebar() { sidebar.toggle() }

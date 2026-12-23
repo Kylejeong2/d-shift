@@ -4,6 +4,7 @@ import AppKit
 final class PilotSession {
     private static let maxSteps = 60
     private static let maxDuration: Duration = .seconds(900)
+    private static let maxPrefetchAge: Duration = .seconds(2)
 
     private struct Call {
         let id: String
@@ -43,6 +44,10 @@ final class PilotSession {
     private var needsImage = true
     private var interruptions = 0
     private var isResponding = false
+    private var isAwaitingSpeech = false
+    private var transcript: [String] = []
+    private var sentObservation = ""
+    private var prefetch: (task: Task<PilotObservation, Error>, startedAt: ContinuousClock.Instant, hasImage: Bool)?
     private var silenceTimer: Task<Void, Error>?
     private var resumeWaiter: CheckedContinuation<Void, Never>?
     private var approvalWaiter: CheckedContinuation<Bool, Never>?
@@ -61,6 +66,13 @@ final class PilotSession {
     }
 
     var isRunning: Bool { runTask != nil }
+
+    /// While the user is talking, a reply with no actions waits for more words instead of ending the run.
+    var isTalking = false {
+        didSet {
+            if !isTalking, isAwaitingSpeech, queuedText.isEmpty { hear(PilotPrompt.speech("", isTalking: false)) }
+        }
+    }
 
     func warmUp() {
         guard connection == nil else { return }
@@ -83,6 +95,11 @@ final class PilotSession {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard isRunning else { return start(text) }
+        guard !isAwaitingSpeech else {
+            hear(text)
+            if resumes { resume() }
+            return
+        }
         if phase == .paused, !resumes {
             queuedText.append(text)
             return
@@ -91,6 +108,24 @@ final class PilotSession {
         if approvalWaiter != nil { resolveApproval(false) }
         queueOrSteer(text)
         if phase == .paused { resume() }
+    }
+
+    /// Adds words the user just said. They reach the model as soon as it is free, and don't interrupt running actions.
+    func hear(_ text: String) {
+        guard isRunning else { return start(text, phase: .listening) }
+        queuedText.append(text)
+        guard isAwaitingSpeech, let transport else { return }
+        isAwaitingSpeech = false
+        Task { [weak self] in await self?.sendSpeech(on: transport) }
+    }
+
+    /// Reads the screen ahead of the next turn, so the turn doesn't wait for it.
+    func prepare() {
+        guard prefetch == nil, !isRunning || isAwaitingSpeech else { return }
+        let includeImage = !isRunning || needsImage
+        prefetch = (
+            Task { [environment] in try await environment.observe(includeImage: includeImage) }, .now, includeImage
+        )
     }
 
     func pause() {
@@ -102,7 +137,7 @@ final class PilotSession {
 
     func resume() {
         guard phase == .paused else { return }
-        phase = .working("Continuing")
+        phase = isAwaitingSpeech ? .listening : .working("Continuing")
         resumeWaiter?.resume()
         resumeWaiter = nil
     }
@@ -116,6 +151,7 @@ final class PilotSession {
         resolveApproval(false)
         resumeWaiter?.resume()
         resumeWaiter = nil
+        isAwaitingSpeech = false
         disconnect()
         if wasRunning {
             metrics.finish()
@@ -130,7 +166,7 @@ final class PilotSession {
         approvalWaiter = nil
     }
 
-    private func start(_ text: String) {
+    private func start(_ text: String, phase: PilotPhase = .working("Starting")) {
         metrics.begin()
         steps = 0
         needsImage = true
@@ -140,8 +176,10 @@ final class PilotSession {
         pendingSteers = []
         deliveredSteers = 0
         isAwaitingContinuation = false
-        phase = .working("Starting")
-        runTask = Task { [weak self] in await self?.run(text) }
+        isAwaitingSpeech = false
+        transcript = [text]
+        self.phase = phase
+        runTask = Task { [weak self] in await self?.run() }
     }
 
     private func disconnect() {
@@ -153,18 +191,18 @@ final class PilotSession {
         isResponding = false
     }
 
-    private func run(_ text: String) async {
+    private func run() async {
         let deadline = Task { [weak self] in
             try await Task.sleep(for: Self.maxDuration)
             self?.expire()
         }
         defer { deadline.cancel() }
         do {
-            let snapshot = try await environment.observe(includeImage: true)
+            let snapshot = try await observe()
             try Task.checkCancellation()
             observation = snapshot
             needsImage = false
-            try await converse(text + "\n\n" + PilotPrompt.render(snapshot), jpeg: snapshot.jpeg)
+            try await converse(jpeg: snapshot.jpeg)
         } catch {
             guard !Task.isCancelled else { return }
             Log.info("pilot", "run failed: \(Self.kind(of: error))")
@@ -173,11 +211,12 @@ final class PilotSession {
         }
     }
 
-    private func converse(_ opening: String, jpeg: Data?) async throws {
+    private func converse(jpeg: Data?) async throws {
         var mayReconnect = connection != nil
         while true {
             do {
-                try await exchange(opening, jpeg: jpeg)
+                sentObservation = observation.map(PilotPrompt.render) ?? ""
+                try await exchange(transcript.joined(separator: "\n") + "\n\n" + sentObservation, jpeg: jpeg)
                 return
             } catch {
                 try Task.checkCancellation()
@@ -197,6 +236,7 @@ final class PilotSession {
                 pendingSteers = []
                 deliveredSteers = 0
                 isAwaitingContinuation = false
+                isAwaitingSpeech = false
             }
         }
     }
@@ -226,6 +266,7 @@ final class PilotSession {
 
     private func limitSilence(on transport: PilotTransport) {
         silenceTimer?.cancel()
+        guard !isAwaitingSpeech else { return }
         let limit = isResponding ? firstEventTimeout * 3 : firstEventTimeout
         silenceTimer = Task {
             try await Task.sleep(for: limit)
@@ -250,7 +291,7 @@ final class PilotSession {
             message = ""
         case .text(let delta):
             message += delta
-            onMessage?(message)
+            if !PilotPrompt.isSilent(message) { onMessage?(message) }
         case .callStarted(let id, let name):
             calls.append(Call(id: id, name: name))
         case .callArguments(let id, let delta):
@@ -290,11 +331,21 @@ final class PilotSession {
                 return false
             }
             if queuedText.isEmpty {
-                finish(.finished(message.isEmpty ? "Done." : message))
+                guard !isTalking else {
+                    isAwaitingSpeech = true
+                    if phase != .paused { phase = .listening }
+                    prepare()
+                    return false
+                }
+                let isSilent = PilotPrompt.isSilent(message)
+                finish(
+                    isSilent && metrics.actions == 0
+                        ? .idle : .finished(isSilent || message.isEmpty ? "Done." : message))
                 return true
             }
+        } else {
+            steps += 1
         }
-        steps += 1
         guard steps < Self.maxSteps else {
             finish(.failed("Stopped after \(Self.maxSteps) steps."))
             return true
@@ -302,15 +353,15 @@ final class PilotSession {
 
         await waitWhilePaused()
         try Task.checkCancellation()
-        await environment.settle()
-        let snapshot = try await environment.observe(includeImage: needsImage)
+        if !finished.isEmpty { await environment.settle() }
+        let snapshot = try await observe()
         try Task.checkCancellation()
         observation = snapshot
         needsImage = false
 
-        let userText = queuedText.isEmpty ? nil : queuedText.joined(separator: "\n")
-        queuedText = []
+        let userText = takeQueuedText()
         let rendered = PilotPrompt.render(snapshot)
+        sentObservation = rendered
         calls = []
         guard let last = finished.indices.last else {
             try await transport.send(.user(text: (userText ?? "") + "\n\n" + rendered, jpeg: snapshot.jpeg))
@@ -324,6 +375,52 @@ final class PilotSession {
         }
         try await transport.send(.toolResults(results, userText: userText))
         return false
+    }
+
+    private func sendSpeech(on transport: PilotTransport) async {
+        let run = runTask
+        do {
+            await waitWhilePaused()
+            guard runTask == run, self.transport === transport else { return }
+            let snapshot = try await observe()
+            guard runTask == run, self.transport === transport else { return }
+            observation = snapshot
+            needsImage = false
+            calls = []
+            let rendered = PilotPrompt.render(snapshot)
+            let isUnchanged = rendered == sentObservation && snapshot.jpeg == nil
+            sentObservation = rendered
+            let text = (takeQueuedText() ?? "") + "\n\n" + (isUnchanged ? PilotPrompt.unchanged : rendered)
+            limitSilence(on: transport)
+            try await transport.send(.user(text: text, jpeg: snapshot.jpeg))
+        } catch {
+            guard runTask == run, self.transport === transport else { return }
+            Log.info("pilot", "speech turn failed: \(Self.kind(of: error))")
+            runTask?.cancel()
+            disconnect()
+            finish(.failed(error.localizedDescription))
+        }
+    }
+
+    private func takeQueuedText() -> String? {
+        guard !queuedText.isEmpty else { return nil }
+        transcript += queuedText
+        defer { queuedText = [] }
+        return queuedText.joined(separator: "\n")
+    }
+
+    /// Always waits for a screen read already under way, because a late one would replace the ids of a newer one.
+    private func observe() async throws -> PilotObservation {
+        let includeImage = needsImage
+        if let prefetch {
+            self.prefetch = nil
+            let snapshot = try? await prefetch.task.value
+            try Task.checkCancellation()
+            if let snapshot, prefetch.hasImage || !includeImage, .now - prefetch.startedAt < Self.maxPrefetchAge {
+                return snapshot
+            }
+        }
+        return try await environment.observe(includeImage: includeImage)
     }
 
     private func run(_ actions: [Result<PilotAction, PilotError>], in index: Int) async {
@@ -425,9 +522,7 @@ final class PilotSession {
     private func sendQueuedTextIfIdle() async throws {
         guard isAwaitingContinuation, pendingSteers.isEmpty, !queuedText.isEmpty, let transport else { return }
         isAwaitingContinuation = false
-        let text = queuedText.joined(separator: "\n")
-        queuedText = []
-        try await transport.send(.user(text: text, jpeg: nil))
+        try await transport.send(.user(text: takeQueuedText() ?? "", jpeg: nil))
     }
 
     private func waitWhilePaused() async {
@@ -444,6 +539,7 @@ final class PilotSession {
     private func finish(_ phase: PilotPhase) {
         metrics.finish()
         runTask = nil
+        isAwaitingSpeech = false
         Log.info("pilot", "\(model.model) \(metrics.summary(for: model))")
         self.phase = phase
     }

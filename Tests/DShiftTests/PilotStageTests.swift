@@ -67,15 +67,30 @@ struct PilotStageTests {
         #expect(answer(53, isReturnArmed: false) == false)
     }
 
-    @MainActor @Test func submittingTrimsAndClearsTheDraft() {
+    @MainActor @Test func panelGrowsDownFromItsTopEdge() {
+        let top = CGPoint(x: 720, y: 870)
+        let small = PilotPanel.frame(hangingFrom: top, height: 80)
+        let tall = PilotPanel.frame(hangingFrom: top, height: 180)
+        #expect(small.maxY == 870 && tall.maxY == 870)
+        #expect(small.midX == 720 && tall.midX == 720)
+        #expect(tall.minY < small.minY)
+    }
+
+    @MainActor @Test func longSpeechKeepsTheNewestWholeWords() {
+        #expect(PilotViewState.newestWords(of: "open my email") == "open my email")
+        let long = "first " + String(repeating: "word ", count: 20) + "last"
+        let shown = PilotViewState.newestWords(of: long)
+        #expect(shown.hasPrefix("\u{2026}word") && shown.hasSuffix("last") && shown.count <= 65)
+    }
+
+    @MainActor @Test func headlineShowsADecisionBeforeSpeechAndSpeechBeforeAReply() {
         let state = PilotViewState()
-        var submitted: [String] = []
-        state.onSubmit = { submitted.append($0) }
-        state.input = "  \n"
-        state.submit()
-        state.input = " open Notes "
-        state.submit()
-        #expect(submitted == ["open Notes"])
-        #expect(state.input.isEmpty)
+        state.isListening = true
+        state.message = "Which account?"
+        #expect(state.headline == .init(text: "Which account?", speaker: .pilot))
+        state.heard = "The work one"
+        #expect(state.headline == .init(text: "The work one", speaker: .user))
+        state.phase = .confirming("Press Send in Mail")
+        #expect(state.headline == .init(text: "Press Send in Mail?", speaker: .pilot))
     }
 }

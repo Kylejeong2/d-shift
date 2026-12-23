@@ -19,16 +19,17 @@ enum PilotApprovalKey {
 
 final class PilotPanel: NSPanel {
     private static let cornerRadius: CGFloat = 20
-    private static let bottomInset: CGFloat = 24
-    private static let originKey = "pilot.origin"
+    private static let topInset: CGFloat = 8
+    private static let entranceOffset: CGFloat = 12
+    private static let anchorKey = "pilot.topCenter"
 
     var onHide: () -> Void = {}
 
     private let state: PilotViewState
     private let marker: Int64
     private var subscriptions: Set<AnyCancellable> = []
-    private var restingOrigin: CGPoint?
-    private var isPlacing = false
+    /// The middle of the panel's top edge. The panel grows down from it.
+    private var anchor: CGPoint?
     private var isWorking = false
     private var confirmingSince: TimeInterval?
     private var isReturnArmed = false
@@ -63,8 +64,9 @@ final class PilotPanel: NSPanel {
 
     func show() {
         if !isVisible {
-            restingOrigin = savedOrigin() ?? defaultOrigin()
-            place(height: frame.height)
+            anchor = savedAnchor() ?? defaultAnchor()
+            setFrame(placement(height: frame.height), display: true)
+            enter()
         }
         orderFrontRegardless()
         invalidateShadow()
@@ -74,12 +76,6 @@ final class PilotPanel: NSPanel {
         guard isVisible else { return }
         orderOut(nil)
         onHide()
-    }
-
-    func focusInput() {
-        show()
-        makeKey()
-        state.requestFocus()
     }
 
     func releaseFocus() {
@@ -156,10 +152,6 @@ final class PilotPanel: NSPanel {
         let hosting = PilotHostingView(
             rootView: PilotView(
                 state: state,
-                takeFocus: { [weak self] in
-                    guard let self, !isKeyWindow else { return }
-                    focusInput()
-                },
                 releaseFocus: { [weak self] in self?.releaseFocus() },
                 onHeightChange: { [weak self] height in
                     DispatchQueue.main.async { self?.place(height: height) }
@@ -170,33 +162,66 @@ final class PilotPanel: NSPanel {
         return container
     }
 
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private func enter() {
+        let resting = frame
+        alphaValue = 0
+        if !reduceMotion { setFrameOrigin(CGPoint(x: resting.minX, y: resting.minY + Self.entranceOffset)) }
+        animate(to: resting) { $0.alphaValue = 1 }
+    }
+
+    private func animate(to target: CGRect, _ also: (PilotPanel) -> Void = { _ in }) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+            animator().setFrame(target, display: true)
+            also(animator())
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated { self?.invalidateShadow() }
+        }
+    }
+
     private func place(height: CGFloat) {
-        let origin = restingOrigin ?? frame.origin
-        let target = CGRect(x: origin.x, y: origin.y, width: PilotView.width, height: ceil(height))
+        let target = placement(height: height)
+        guard target != frame else { return }
+        guard isVisible, !reduceMotion else {
+            setFrame(target, display: true)
+            invalidateShadow()
+            return
+        }
+        animate(to: target)
+    }
+
+    private func placement(height: CGFloat) -> CGRect {
+        let top = anchor ?? CGPoint(x: frame.midX, y: frame.maxY)
+        let target = Self.frame(hangingFrom: top, height: height)
         let area = Self.screen(containing: target)?.visibleFrame ?? NSScreen.underMouse.visibleFrame
-        let clamped = PilotScreenLayout.clamp(target, to: area)
-        guard clamped != frame else { return }
-        isPlacing = true
-        setFrame(clamped, display: true)
-        isPlacing = false
-        invalidateShadow()
+        return PilotScreenLayout.clamp(target, to: area)
+    }
+
+    static func frame(hangingFrom top: CGPoint, height: CGFloat) -> CGRect {
+        let height = ceil(height)
+        return CGRect(x: top.x - PilotView.width / 2, y: top.y - height, width: PilotView.width, height: height)
     }
 
     private func rememberPosition() {
-        guard !isPlacing, isVisible else { return }
-        restingOrigin = frame.origin
-        UserDefaults.standard.set(NSStringFromPoint(frame.origin), forKey: Self.originKey)
+        // Only a drag moves the panel for good. Its own animations also send move notifications.
+        guard isVisible, NSEvent.pressedMouseButtons & 1 == 1 else { return }
+        let top = CGPoint(x: frame.midX, y: frame.maxY)
+        anchor = top
+        UserDefaults.standard.set(NSStringFromPoint(top), forKey: Self.anchorKey)
     }
 
-    private func savedOrigin() -> CGPoint? {
-        guard let saved = UserDefaults.standard.string(forKey: Self.originKey) else { return nil }
-        let origin = NSPointFromString(saved)
-        return Self.screen(containing: CGRect(origin: origin, size: frame.size)) == nil ? nil : origin
+    private func savedAnchor() -> CGPoint? {
+        guard let saved = UserDefaults.standard.string(forKey: Self.anchorKey) else { return nil }
+        let top = NSPointFromString(saved)
+        return Self.screen(containing: Self.frame(hangingFrom: top, height: frame.height)) == nil ? nil : top
     }
 
-    private func defaultOrigin() -> CGPoint {
+    private func defaultAnchor() -> CGPoint {
         let visible = NSScreen.underMouse.visibleFrame
-        return CGPoint(x: visible.midX - PilotView.width / 2, y: visible.minY + Self.bottomInset)
+        return CGPoint(x: visible.midX, y: visible.maxY - Self.topInset)
     }
 
     private static func screen(containing frame: CGRect) -> NSScreen? {

@@ -6,7 +6,7 @@ A screen-aware AI sidebar for macOS. Double-tap **Shift** anywhere, ask a questi
 - **Remembers you, locally.** Memory is a plain folder of markdown files on your Mac. The model searches it with `grep`/`rg` and saves what it learns about you in the background, without cluttering the chat.
 - **Stays out of the way.** A translucent, non-activating panel that floats over every app and Space and never steals focus from the app you're asking about.
 - **Acts in your apps, in the background (optional).** If you have Codex with Computer Use, D-Shift can hand it tasks like "reply to Sam in Messages". Codex operates the app in the background while you keep working, and you approve every task first.
-- **Drives your Mac in real time with Pilot (optional).** Double-tap **Option**, say or type what you want, and watch it click and type. Move your mouse and it pauses. See [Pilot mode](#pilot-mode).
+- **Drives your Mac in real time with Pilot (optional).** Double-tap **Option** and say what you want. It starts on the first task while you're still talking. Move your mouse and it pauses. See [Pilot mode](#pilot-mode).
 - **Multiple chats.** Tabs, each with its own conversation and model session, plus live token, context-window, cache, and cost stats per chat.
 
 ## Demos
@@ -89,7 +89,7 @@ Installed apps don't read `./.env`. Paste the API key into the sidebar, or put i
 |---|---|---|
 | Accessibility | Detect double-Shift, read the focused window's accessibility tree, follow the active app | First launch |
 | Screen Recording | The `take_screenshot` tool and Pilot mode | The first time the model takes a screenshot, or the first time you open Pilot |
-| Microphone | Speaking to Pilot | The first time you turn on Pilot's microphone |
+| Microphone | Speaking to Pilot | The first time you open Pilot |
 
 The downloaded app asks for these as D-Shift. When you launch with `swift run`, macOS attributes them to your **terminal app** instead. Grant them to the terminal and relaunch.
 
@@ -111,20 +111,23 @@ The row above the input shows, for the current chat: how full the context window
 
 ## Pilot mode
 
-Pilot operates your Mac while you watch. It needs an OpenAI API key: menu bar icon > Set OpenAI API Key.
+Pilot operates your Mac while you talk to it. It needs an OpenAI API key: menu bar icon > Set OpenAI API Key.
+
+Say a long request in one go. Pilot checks each new phrase for something it can already do, so "open my email and find the invoice from Acme" opens your email before you reach the invoice. It answers aloud and in the panel at the top of the screen.
 
 | Action | How |
 |---|---|
 | Open Pilot | Double-tap Option |
-| Give an instruction | Type and press Return, or turn on the microphone and speak |
-| Change your mind | Type or speak again while it works |
-| Pause | Move the mouse, click or type. Pilot continues when you click Resume or say "continue" |
+| Give an instruction | Speak. The microphone is on while the panel is open, and turns off after 3 quiet minutes |
+| Change your mind | Keep talking while it works. Speaking also cuts off a spoken reply |
+| Mute | Click the microphone |
+| Pause | Move the mouse, click or type. Pilot continues when you click Continue, say "continue" or give a new instruction |
 | Stop | Double-tap Option, press Esc twice, click Stop or say "stop" |
 | Approve | Pilot asks before it sends, deletes, buys and similar. Press Return or click Approve. Speech can decline but never approve |
 
 Pilot never operates terminals, password managers, password fields, system permission prompts or D-Shift itself. These rules and the approval prompts run on your Mac and match known apps and button labels, so they can miss an unusual one. Watch it work, and don't leave it alone with anything you can't undo.
 
-Pick a model in the panel. The default is GPT-6.2 Sol on OpenAI's Ultrafast tier, which costs more than standard processing. If your key can't use it, Pilot moves to GPT-6.1 Sol Ultrafast and then GPT-6.1 Terra, and stays there until you pick a model again or relaunch. Each run shows its time to first action, step time and estimated cost.
+Pick a model, or turn off spoken replies, under menu bar icon > Pilot Options. The default is GPT-6.2 Sol on OpenAI's Ultrafast tier, which costs more than standard processing. If your key can't use it, Pilot moves to GPT-6.1 Sol Ultrafast and then GPT-6.1 Terra, and stays there until you pick a model again or relaunch. Each run logs its time to first action, step time and estimated cost. Talking costs more than one finished instruction would, because each phrase is its own model request: a 15-word sentence cost about $0.05 to $0.07 in testing.
 
 To compare models on your own Mac, run `swift run DShift --pilot-bench`. It opens a test window, uses your API key and takes over the mouse. Research, design and speed targets are in [docs/pilot-prd.md](docs/pilot-prd.md).
 
@@ -184,7 +187,7 @@ Settings are read from the environment first, then `./.env` (only with `swift ru
 | `OPENAI_API_KEY` | none | Turns on Pilot mode with its voice input, on-screen drawings and 3D models |
 | `DSHIFT_DATA_DIR` | `~/Library/Application Support/DShift` (`DShift Dev` for D-Shift Dev) | Memory and chat history location |
 | `DEEPSEEK_API_KEY` | none | Pilot's DeepSeek Flash option |
-| `DSHIFT_PILOT_MODEL_ID` | `fastest` | Pilot's starting model: `fastest`, `sol61`, `terra`, `deepseek` or `custom`. A choice made in the panel wins |
+| `DSHIFT_PILOT_MODEL_ID` | `fastest` | Pilot's starting model: `fastest`, `sol61`, `terra`, `deepseek` or `custom`. A choice made in Pilot Options wins |
 | `DSHIFT_PILOT_BASE_URL`, `DSHIFT_PILOT_MODEL`, `DSHIFT_PILOT_API_KEY` | none | A custom server that speaks the OpenAI Responses API with image input |
 | `DSHIFT_CODEX_PATH` | auto-detected | Path to the `codex` CLI, for computer use ([docs/tools.md](docs/tools.md)) |
 
@@ -200,7 +203,7 @@ Model settings live in `Sources/DShift/Chat/ClaudeClient.swift`: the model (`cla
 - Memory search runs with a minimal environment that contains no API keys.
 - Password fields are left out of the accessibility text. Screenshots show whatever is on screen.
 - While Pilot works, it sends the front app's accessibility text and screenshots of that display to the model you picked. Other windows on the display can be in the screenshot. Password managers that are running are left out.
-- While Pilot's microphone is on, speech is sent to OpenAI for transcription. D-Shift doesn't write Pilot's screenshots or audio to disk.
+- While Pilot's panel is open and not muted, any speech the microphone hears is sent to OpenAI for transcription, and the words go to the model you picked. macOS voices speak the replies on your Mac. D-Shift doesn't write Pilot's screenshots or audio to disk.
 - Because memory is saved automatically, text on your screen could in principle influence what gets saved (prompt injection). Writes are confined to markdown files in the memory folder; review it occasionally.
 
 ## Development
@@ -231,6 +234,7 @@ Sources/DShift/
 ├── Chat/      chat model and agent loop, tabs, Claude streaming client, usage
 ├── Context/   accessibility snapshots, active-app tracking
 ├── Memory/    memory folder, chat history log
+├── Design/    colors, type, motion, controls and loaders shared by the sidebar and Pilot
 ├── Pilot/     real-time computer control: model link, input, safety policy, voice, panel
 ├── Tools/     tool protocol and registry, screen tools, memory tools, shell policy
 └── UI/        SwiftUI views

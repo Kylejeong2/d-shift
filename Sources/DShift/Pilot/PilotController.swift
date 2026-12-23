@@ -3,14 +3,20 @@ import Combine
 
 @MainActor
 final class PilotController {
+    private static let quietLimit: Duration = .seconds(180)
+
     private let state = PilotViewState()
     private let environment = PilotMac()
     private let stage = PilotStage()
     private let voice = PilotVoice()
+    private let speaker = PilotSpeaker()
     private let session: PilotSession
     private let panel: PilotPanel
     private var takeover: PilotTakeover?
     private var approvalShownAt: TimeInterval?
+    private var listener = PilotListener()
+    private var settleCheck: Task<Void, Error>?
+    private var quietTimer: Task<Void, Error>?
     private var subscriptions: Set<AnyCancellable> = []
 
     init() {
@@ -26,7 +32,7 @@ final class PilotController {
     }
 
     func toggle() {
-        if session.isRunning {
+        if state.isActive {
             stop()
         } else if panel.isVisible {
             panel.hide()
@@ -41,52 +47,106 @@ final class PilotController {
     }
 
     private func open() {
-        state.models = PilotModels.all
-        state.modelID = session.model.id
         panel.show()
-        panel.focusInput()
         session.warmUp()
+        startVoice()
         Task { [weak self] in await self?.environment.start() }
     }
 
+    var model: PilotModel { session.model }
+
+    func select(_ model: PilotModel) {
+        PilotModels.select(model)
+        silence()
+        session.select(model)
+        if !panel.isVisible { session.stop() }
+    }
+
     private func close() {
-        voice.stop()
+        stopVoice()
         session.stop()
+        speaker.stop()
         Task { [environment] in await environment.stop() }
         takeover?.stop()
         takeover = nil
         stage.tearDown()
         state.phase = .idle
         state.message = ""
-        state.metrics = nil
     }
 
     private func stop() {
+        silence()
         session.stop()
-        voice.stop()
+        speaker.stop()
         if panel.isVisible { session.warmUp() }
     }
 
-    private func submit(_ text: String) {
-        state.message = ""
-        state.metrics = nil
-        if !session.isRunning { stage.clearAnnotations() }
-        session.submit(text)
+    /// Forgets speech in progress, so the rest of a stopped sentence doesn't start a new run.
+    private func silence() {
+        settleCheck?.cancel()
+        listener.dropOpen(at: ProcessInfo.processInfo.systemUptime)
+        state.heard = ""
+        session.isTalking = false
     }
 
-    private func heard(_ text: String) {
-        var isConfirming = false
-        if case .confirming = session.phase { isConfirming = true }
-        switch PilotVoiceCommand.parse(text, isConfirming: isConfirming, isRunning: session.isRunning) {
-        case .stop: session.isRunning ? stop() : voice.stop()
-        case .no: session.resolveApproval(false)
-        case .yes: break
-        case .pause where session.isRunning: isConfirming ? session.resolveApproval(false) : session.pause()
-        case .resume where session.phase == .paused: session.resume()
-        case .pause, .resume, .instruction:
-            if session.phase == .paused { return session.submit(text, resumes: false) }
-            submit(text)
+    private func heard(open: [PilotTranscription.Segment], final: [PilotTranscription.Segment]) {
+        let effects = listener.hear(open: open, final: final, at: ProcessInfo.processInfo.systemUptime, in: context)
+        apply(effects)
+        guard listener.isTalking else { return }
+        settleCheck?.cancel()
+        settleCheck = Task { [weak self] in
+            try await Task.sleep(for: .seconds(PilotSpeechPacer.settleTime))
+            guard let self else { return }
+            apply(listener.recheck(at: ProcessInfo.processInfo.systemUptime, in: context))
         }
+    }
+
+    private var context: PilotListener.Context {
+        var context = PilotListener.Context(isRunning: session.isRunning, audibleReply: speaker.audibleText)
+        if case .confirming = session.phase { context.isConfirming = true }
+        return context
+    }
+
+    private func apply(_ effects: [PilotListener.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .bargeIn: speaker.stop()
+            case .command(let command): obey(command)
+            case .speech(let piece, let isNew): deliver(piece, isNew: isNew)
+            }
+        }
+        if listener.isTalking {
+            if !session.isTalking {
+                state.message = ""
+                session.prepare()
+            }
+            limitQuiet()
+        }
+        state.heard = listener.caption
+        session.isTalking = listener.isTalking
+    }
+
+    private func deliver(_ piece: PilotSpeechPacer.Piece, isNew: Bool) {
+        guard session.isRunning || !piece.text.isEmpty else { return }
+        let text = PilotPrompt.speech(piece.text, isTalking: listener.isTalking, isCorrection: piece.isCorrection)
+        if !session.isRunning { stage.clearAnnotations() }
+        if isNew, piece.isFinal, context.isConfirming {
+            session.submit(text)
+        } else {
+            session.hear(text)
+            if isNew, session.phase == .paused { session.resume() }
+        }
+    }
+
+    private func obey(_ command: PilotVoiceCommand) {
+        switch command {
+        case .stop: session.isRunning ? stop() : speaker.stop()
+        case .no: session.resolveApproval(false)
+        case .pause: context.isConfirming ? session.resolveApproval(false) : session.pause()
+        case .resume: session.resume()
+        case .yes, .instruction: break
+        }
+        listener.clearCaption()
     }
 
     private func approve() {
@@ -97,14 +157,39 @@ final class PilotController {
     }
 
     private func toggleVoice() {
-        guard !voice.isListening else { return voice.stop() }
+        voice.isListening || state.isStartingVoice ? stopVoice() : startVoice()
+    }
+
+    private func startVoice() {
+        guard !voice.isListening, !state.isStartingVoice else { return }
+        state.isStartingVoice = true
         Task { [weak self] in
             do {
                 try await self?.voice.start()
+                self?.limitQuiet()
             } catch is CancellationError {
+                return
             } catch {
                 self?.showVoiceError(error.localizedDescription)
             }
+            self?.state.isStartingVoice = false
+        }
+    }
+
+    private func stopVoice() {
+        quietTimer?.cancel()
+        voice.stop()
+        state.isStartingVoice = false
+        silence()
+    }
+
+    /// An open microphone nobody is using turns itself off.
+    private func limitQuiet() {
+        quietTimer?.cancel()
+        quietTimer = Task { [weak self] in
+            try await Task.sleep(for: Self.quietLimit)
+            guard let self, voice.isListening else { return }
+            session.isRunning ? limitQuiet() : stopVoice()
         }
     }
 
@@ -114,9 +199,27 @@ final class PilotController {
     }
 
     private func phaseChanged(_ phase: PilotPhase) {
-        state.phase = phase
         approvalShownAt = nil
-        if case .confirming = phase { approvalShownAt = ProcessInfo.processInfo.systemUptime }
+        switch phase {
+        case .confirming(let reason):
+            approvalShownAt = ProcessInfo.processInfo.systemUptime
+            listener.carryOver()
+            speaker.say("\(reason)?")
+        case .paused:
+            listener.carryOver()
+        case .finished(let text):
+            listener.clearCaption()
+            if !listener.isTalking { speaker.say(text) }
+        case .failed(let text):
+            silence()
+            speaker.say(text)
+        case .idle:
+            listener.clearCaption()
+        case .listening, .working:
+            break
+        }
+        state.heard = listener.caption
+        state.phase = phase
         switch phase {
         case .working, .confirming, .paused:
             guard takeover == nil else { return }
@@ -127,8 +230,6 @@ final class PilotController {
             takeover?.stop()
             takeover = nil
             stage.hideCursor()
-            state.modelID = session.model.id
-            if session.metrics.total != nil { state.metrics = session.metrics.summary(for: session.model) }
         }
     }
 
@@ -141,24 +242,18 @@ final class PilotController {
         }
         environment.willAct = { [weak self] in self?.stage.click(at: $0) }
 
-        state.onSubmit = { [weak self] in self?.submit($0) }
         state.onStop = { [weak self] in self?.stop() }
+        state.onClose = { [weak self] in self?.panel.hide() }
         state.onApprove = { [weak self] in self?.approve() }
         state.onDecline = { [weak self] in self?.session.resolveApproval(false) }
         state.onResume = { [weak self] in self?.session.resume() }
         state.onToggleVoice = { [weak self] in self?.toggleVoice() }
-        state.onSelectModel = { [weak self] id in
-            guard let self, let model = PilotModels.all.first(where: { $0.id == id }) else { return }
-            PilotModels.select(model)
-            state.modelID = id
-            session.select(model)
-        }
         panel.onHide = { [weak self] in self?.close() }
 
-        voice.onUtterance = { [weak self] in self?.heard($0) }
+        voice.onSpeech = { [weak self] in self?.heard(open: $0, final: $1) }
+        speaker.$isSpeaking.sink { [weak self] in self?.state.isSpeaking = $0 }.store(in: &subscriptions)
         voice.onError = { [weak self] in self?.showVoiceError($0) }
         voice.$isListening.sink { [weak self] in self?.state.isListening = $0 }.store(in: &subscriptions)
-        voice.$partial.sink { [weak self] in self?.state.transcript = $0 }.store(in: &subscriptions)
         voice.$level.sink { [weak self] in self?.state.level = $0 }.store(in: &subscriptions)
     }
 }

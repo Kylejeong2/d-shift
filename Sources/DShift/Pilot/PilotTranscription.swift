@@ -57,6 +57,12 @@ enum PilotTranscription {
         }
     }
 
+    /// One stretch of speech between pauses. Its text can still change until it is final.
+    struct Segment: Equatable {
+        let id: String
+        let text: String
+    }
+
     struct Turns {
         private struct Turn {
             let id: String
@@ -67,13 +73,10 @@ enum PilotTranscription {
 
         private var turns: [Turn] = []
 
-        var partial: String {
-            turns.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-        }
+        var open: [Segment] { turns.map(Self.segment) }
 
-        mutating func apply(_ event: Event) -> [String] {
+        /// Returns the segments that became final, in the order they were spoken. A failed one has no text.
+        mutating func apply(_ event: Event) -> [Segment] {
             switch event {
             case .committed(let itemID):
                 var turn = turns.remove(at: index(of: itemID))
@@ -104,10 +107,14 @@ enum PilotTranscription {
             return turns.count - 1
         }
 
-        private mutating func takeReady() -> [String] {
+        private static func segment(_ turn: Turn) -> Segment {
+            Segment(id: turn.id, text: turn.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+
+        private mutating func takeReady() -> [Segment] {
             let ready = turns.prefix { $0.isCommitted && $0.isFinal }
             turns.removeFirst(ready.count)
-            return ready.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return ready.map(Self.segment)
         }
     }
 

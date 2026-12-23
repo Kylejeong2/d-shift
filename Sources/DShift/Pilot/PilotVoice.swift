@@ -4,10 +4,9 @@ import Combine
 @MainActor
 final class PilotVoice: ObservableObject {
     @Published private(set) var isListening = false
-    @Published private(set) var partial = ""
     @Published private(set) var level = 0.0
 
-    var onUtterance: ((String) -> Void)?
+    var onSpeech: ((_ open: [PilotTranscription.Segment], _ final: [PilotTranscription.Segment]) -> Void)?
     var onError: ((String) -> Void)?
 
     private var pipeline: PilotVoicePipeline?
@@ -52,15 +51,13 @@ final class PilotVoice: ObservableObject {
         pipeline?.stop()
         pipeline = nil
         isListening = false
-        partial = ""
         level = 0
     }
 
     private func handle(_ event: PilotVoicePipeline.Event) {
         switch event {
         case .level(let value): level = value
-        case .partial(let text): partial = text
-        case .utterance(let text): onUtterance?(text)
+        case .speech(let open, let final): onSpeech?(open, final)
         case .warning(let message): onError?(message)
         case .failed(let message):
             stop()
@@ -80,8 +77,7 @@ final class PilotVoice: ObservableObject {
 private final class PilotVoicePipeline: @unchecked Sendable {
     enum Event {
         case level(Double)
-        case partial(String)
-        case utterance(String)
+        case speech(open: [PilotTranscription.Segment], final: [PilotTranscription.Segment])
         case warning(String)
         case failed(String)
     }
@@ -326,18 +322,18 @@ private final class PilotVoicePipeline: @unchecked Sendable {
         case .error(let message), .failed(_, let message): continuation.yield(.warning(message))
         default: break
         }
-        let utterances = turns.apply(event)
-        continuation.yield(.partial(turns.partial))
-        for utterance in utterances { continuation.yield(.utterance(utterance)) }
+        let final = turns.apply(event)
+        continuation.yield(.speech(open: turns.open, final: final))
     }
 
     private func socketClosed(_ socket: URLSessionWebSocketTask) {
         let status = (socket.response as? HTTPURLResponse)?.statusCode
         Log.info("pilot-voice", "socket closed, HTTP \(status ?? 0), code \(socket.closeCode.rawValue)")
         if let connectedAt, ProcessInfo.processInfo.systemUptime - connectedAt > Self.minimumReconnectAge {
+            let cutOff = turns.open
             outbox = PilotTranscription.Outbox()
             turns = PilotTranscription.Turns()
-            continuation.yield(.partial(""))
+            continuation.yield(.speech(open: [], final: cutOff))
             do { try openSocket() } catch { fail("Could not reconnect to voice transcription.") }
         } else if status == 401 {
             fail("OpenAI rejected the API key.")

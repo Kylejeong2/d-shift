@@ -70,7 +70,7 @@
             defer { session.stop() }
             session.warmUp()
             try await Task.sleep(for: .seconds(1))
-            session.submit(job.instruction)
+            session.submit(PilotPrompt.speech(job.instruction, isTalking: false))
             _ = await PilotSandbox.eventually(60) { !session.isRunning }
             if case .failed(let reason) = session.phase { throw PilotError.transport(reason) }
             return (session.metrics, job.isDone(sandbox.state))
