@@ -42,13 +42,15 @@ echo "Building $name $version ($configuration, ${archs[*]})"
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-# Build each architecture separately and merge, which works with the Command Line Tools alone.
-binaries=()
+# Build each architecture separately and merge, which works with the Command Line Tools alone. Copy each binary out
+# before the next build, because newer toolchains put every architecture at the same path.
+slices="$(mktemp -d)"
+trap 'rm -rf "$slices"' EXIT
 for arch in "${archs[@]}"; do
   swift build -c "$configuration" --arch "$arch" --product DShift
-  binaries+=("$(swift build -c "$configuration" --arch "$arch" --show-bin-path)/DShift")
+  cp "$(swift build -c "$configuration" --arch "$arch" --show-bin-path)/DShift" "$slices/$arch"
 done
-lipo -create -output "$app/Contents/MacOS/DShift" "${binaries[@]}"
+lipo -create -output "$app/Contents/MacOS/DShift" "$slices"/*
 
 sed -e "s/__VERSION__/$version/g" -e "s/__NAME__/$name/g" -e "s/__IDENTIFIER__/$identifier/g" \
   Packaging/Info.plist > "$app/Contents/Info.plist"

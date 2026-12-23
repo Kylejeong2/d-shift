@@ -8,6 +8,11 @@ A screen-aware AI sidebar for macOS. Double-tap **Shift** anywhere, ask a questi
 - **Acts in your apps, in the background (optional).** If you have Codex with Computer Use, D-Shift can hand it tasks like "reply to Sam in Messages". Codex operates the app in the background while you keep working, and you approve every task first.
 - **Multiple chats.** Tabs, each with its own conversation and model session, plus live token, context-window, cache, and cost stats per chat.
 
+## Demos
+
+- [▶ D-Shift in action](https://x.com/kylejeong/status/2108977304202535120): ask about what you're reading or watching without leaving it, and have D-Shift take actions for you.
+- [▶ Fully local D-Shift](https://x.com/kylejeong/status/2124655496120742238): the sidebar on Inkling 2 Mini through Ollama, working without internet. This is an experiment in [#4](https://github.com/Kylejeong2/d-shift/pull/4) and isn't in the downloads below.
+
 > Status: early (v0.x). macOS only. Expect rough edges and breaking changes.
 
 ## Install
@@ -137,7 +142,7 @@ Memory is a folder of markdown files. Nothing is hidden in a database, so you ca
 
 The model treats memory as its own background knowledge. It searches the folder with read-only shell commands (`rg`, `grep`, `find`, `cat`, `ls`, and similar, piped together) before answering anything personal, and it saves durable facts it learns (people, projects, preferences, writing style) without asking or announcing it. Searches can't write, chain commands, or leave the folder. Writes are limited to `.md` files inside the folder. Open the folder any time to see or edit what it knows.
 
-Your data never lives in the repo by default. To keep it somewhere else, set `DSHIFT_DATA_DIR` in `.env`. If you point it inside the repo, `data/`, `memory/`, and `history/` are already git-ignored.
+Your data never lives in the repo by default. To keep it somewhere else, set `DSHIFT_DATA_DIR` in `~/.config/dshift/.env` (or `./.env` with `swift run`). D-Shift Dev uses a `DShift Dev` folder inside it. If you point it inside the repo, `data/`, `memory/`, and `history/` are already git-ignored.
 
 See [docs/memory.md](docs/memory.md).
 

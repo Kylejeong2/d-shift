@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-  sed -n '2,11s/^# \{0,1\}//p' "$0"
+  sed -n '2,11s/^# \{0,1\}//p' scripts/app.sh
   exit 1
 }
 
@@ -24,16 +24,20 @@ case "${2:-prod}" in
   dev) name="D-Shift Dev" bundle_flags=(--dev) ;;
   *) usage ;;
 esac
-app="${INSTALL_DIR:-/Applications}/$name.app"
+# The full real path, so it matches how the running app was started.
+app="$(cd "${INSTALL_DIR:-/Applications}" && pwd -P)/$name.app"
+
+running_pids() {
+  ps -axo pid=,comm= | while read -r pid path; do
+    if [[ "$path" == "$app/Contents/MacOS/DShift" ]]; then echo "$pid"; fi
+  done
+}
 
 stop_app() {
-  local pids
-  pids=$(pgrep -xf "$app/Contents/MacOS/DShift" || true)
-  [[ -n "$pids" ]] || return 0
-  # shellcheck disable=SC2086
-  kill $pids 2>/dev/null || true
+  local pid
+  for pid in $(running_pids); do kill "$pid" 2>/dev/null || true; done
   for _ in {1..50}; do
-    pgrep -xf "$app/Contents/MacOS/DShift" >/dev/null || return 0
+    [[ -n "$(running_pids)" ]] || return 0
     sleep 0.1
   done
   echo "$name did not quit" >&2

@@ -51,7 +51,11 @@ enum Config {
     static let dataDir: URL = {
         let dir: URL
         if let custom = value("DSHIFT_DATA_DIR") {
-            dir = URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+            let base = URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+            // Both installed apps read the same ~/.config/dshift/.env, and must not end up sharing data through it.
+            dir =
+                AppVariant.current.isDev
+                ? base.appendingPathComponent(AppVariant.current.dataFolderName, isDirectory: true) : base
         } else {
             dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent(AppVariant.current.dataFolderName, isDirectory: true)
