@@ -2,33 +2,6 @@ import SwiftUI
 
 // Ports of Beautiful UI (beautifului.dev) primitives: tool chips, approval card, task rows, and message actions.
 
-// MARK: - Motion
-
-/// Beautiful UI's signature ease, cubic-bezier(0.23, 1, 0.32, 1).
-extension Animation {
-    static let fadeUp = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.38)
-    static let glide = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)
-}
-
-extension AnyTransition {
-    static let fadeUp = AnyTransition.opacity.combined(with: .offset(y: 8))
-}
-
-/// The pixel-grid loader on its own clock, for places that don't already run a TimelineView.
-private struct LivePixelGrid: View {
-    var body: some View {
-        TimelineView(.animation) { PixelGrid(time: $0.date.timeIntervalSinceReferenceDate) }
-    }
-}
-
-private struct LiveShimmerText: View {
-    let text: String
-
-    var body: some View {
-        TimelineView(.animation) { ShimmerText(text: text, time: $0.date.timeIntervalSinceReferenceDate) }
-    }
-}
-
 // MARK: - Transcript grouping
 
 /// Consecutive background tool calls collapse into one chip group; Codex runs get their own task row.
@@ -543,26 +516,6 @@ struct MessageActions: View {
         Task {
             try? await Task.sleep(for: .seconds(1.2))
             didCopy = false
-        }
-    }
-}
-
-private struct HoverFillStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HoverFill(configuration: configuration)
-    }
-
-    private struct HoverFill: View {
-        let configuration: Configuration
-        @State private var isHovered = false
-
-        var body: some View {
-            configuration.label
-                .background(
-                    Theme.innerShape.fill(.white.opacity(configuration.isPressed ? 0.12 : isHovered ? 0.07 : 0))
-                )
-                .onHover { isHovered = $0 }
-                .animation(.easeOut(duration: 0.1), value: isHovered)
         }
     }
 }
