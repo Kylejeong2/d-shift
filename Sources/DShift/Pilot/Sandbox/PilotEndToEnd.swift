@@ -26,6 +26,7 @@ final class PilotEndToEnd {
             try await runner.neverTypesIntoPasswordFields()
             try await runner.yieldsToTheUser()
             try await runner.takesNewInstructions()
+            await runner.measuresCapture()
         } catch {
             runner.record("scenario completed", false, error.localizedDescription)
         }
@@ -33,6 +34,20 @@ final class PilotEndToEnd {
     }
 
     private var state: PilotFixtureState { sandbox.state }
+
+    private func measuresCapture() async {
+        let environment = PilotMac()
+        await environment.start()
+        var times: [Duration] = []
+        for _ in 0..<20 {
+            let start = ContinuousClock.now
+            guard await environment.feed.latestJPEG() != nil else { break }
+            times.append(ContinuousClock.now - start)
+        }
+        await environment.stop()
+        guard let median = PilotMetrics.median(times) else { return print("TIMING frame to JPEG: no capture stream") }
+        print("TIMING frame to JPEG, median: \(PilotMetrics.format(median)) over \(times.count) frames")
+    }
 
     private func typesAndPresses() async throws {
         let server = try PilotScriptServer { step, seen in

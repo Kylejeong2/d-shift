@@ -50,9 +50,11 @@ struct PilotStageTests {
 
     @Test func approvalNeedsADeliberateFreshReturn() {
         func answer(
-            _ keyCode: UInt16, flags: NSEvent.ModifierFlags = [], isRepeat: Bool = false, elapsed: TimeInterval = 1
+            _ keyCode: UInt16, flags: NSEvent.ModifierFlags = [], isRepeat: Bool = false, elapsed: TimeInterval = 1,
+            isReturnArmed: Bool = true
         ) -> Bool? {
-            PilotApprovalKey.answer(keyCode: keyCode, flags: flags, isRepeat: isRepeat, elapsed: elapsed)
+            PilotApprovalKey.answer(
+                keyCode: keyCode, flags: flags, isRepeat: isRepeat, elapsed: elapsed, isReturnArmed: isReturnArmed)
         }
         #expect(answer(36) == true)
         #expect(answer(76, flags: .numericPad) == true)
@@ -61,6 +63,8 @@ struct PilotStageTests {
         #expect(answer(36, isRepeat: true) == nil)
         #expect(answer(36, flags: .command) == nil)
         #expect(answer(0) == nil)
+        #expect(answer(36, isReturnArmed: false) == nil)
+        #expect(answer(53, isReturnArmed: false) == false)
     }
 
     @MainActor @Test func submittingTrimsAndClearsTheDraft() {

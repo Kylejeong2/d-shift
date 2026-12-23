@@ -10,6 +10,7 @@ final class PilotController {
     private let session: PilotSession
     private let panel: PilotPanel
     private var takeover: PilotTakeover?
+    private var approvalShownAt: TimeInterval?
     private var subscriptions: Set<AnyCancellable> = []
 
     init() {
@@ -74,13 +75,25 @@ final class PilotController {
     }
 
     private func heard(_ text: String) {
-        let command = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
-        if ["stop", "cancel"].contains(command) { return session.isRunning ? stop() : voice.stop() }
-        if case .confirming = session.phase {
-            if ["no", "don't", "decline"].contains(command) { return session.resolveApproval(false) }
-            if ["yes", "approve", "ok", "okay", "go ahead", "send it"].contains(command) { return }
+        var isConfirming = false
+        if case .confirming = session.phase { isConfirming = true }
+        switch PilotVoiceCommand.parse(text, isConfirming: isConfirming) {
+        case .stop: session.isRunning ? stop() : voice.stop()
+        case .no: session.resolveApproval(false)
+        case .yes: break
+        case .pause where session.isRunning: isConfirming ? session.resolveApproval(false) : session.pause()
+        case .resume where session.phase == .paused: session.resume()
+        case .pause, .resume, .instruction:
+            if session.phase == .paused { return session.submit(text, resumes: false) }
+            submit(text)
         }
-        submit(text)
+    }
+
+    private func approve() {
+        guard let approvalShownAt,
+            ProcessInfo.processInfo.systemUptime - approvalShownAt >= PilotApprovalKey.minimumReadingTime
+        else { return }
+        session.resolveApproval(true)
     }
 
     private func toggleVoice() {
@@ -102,6 +115,8 @@ final class PilotController {
 
     private func phaseChanged(_ phase: PilotPhase) {
         state.phase = phase
+        approvalShownAt = nil
+        if case .confirming = phase { approvalShownAt = ProcessInfo.processInfo.systemUptime }
         switch phase {
         case .working, .confirming, .paused:
             guard takeover == nil else { return }
@@ -128,7 +143,7 @@ final class PilotController {
 
         state.onSubmit = { [weak self] in self?.submit($0) }
         state.onStop = { [weak self] in self?.stop() }
-        state.onApprove = { [weak self] in self?.session.resolveApproval(true) }
+        state.onApprove = { [weak self] in self?.approve() }
         state.onDecline = { [weak self] in self?.session.resolveApproval(false) }
         state.onResume = { [weak self] in self?.session.resume() }
         state.onToggleVoice = { [weak self] in self?.toggleVoice() }

@@ -16,6 +16,8 @@ final class PilotSocketTransport: PilotTransport {
 
     private var socket: URLSessionWebSocketTask?
     private var receiver: Task<Void, Never>?
+    private var pinger: Task<Void, Never>?
+    private var isAwaitingPong = false
     private var failure: PilotError?
     private var isWarmingUp = false
     private var isBusy = false
@@ -39,6 +41,7 @@ final class PilotSocketTransport: PilotTransport {
 
     deinit {
         receiver?.cancel()
+        pinger?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
         continuation.finish()
     }
@@ -69,6 +72,14 @@ final class PilotSocketTransport: PilotTransport {
             }
         }
 
+        pinger = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled else { return }
+                self?.ping(socket)
+            }
+        }
+
         var warmup = create(input: [])
         warmup["generate"] = false
         try await transmit(warmup)
@@ -91,6 +102,18 @@ final class PilotSocketTransport: PilotTransport {
 
     func close() {
         end(PilotError.transport("The model connection is closed."), streamError: nil)
+    }
+
+    private func ping(_ socket: URLSessionWebSocketTask) {
+        guard !isAwaitingPong else {
+            fail(PilotError.transport("The model connection stopped responding."))
+            return
+        }
+        isAwaitingPong = true
+        socket.sendPing { [weak self] error in
+            guard error == nil else { return }
+            Task { @MainActor [weak self] in self?.isAwaitingPong = false }
+        }
     }
 
     private func create(input: [JSON]) -> JSON {
@@ -182,6 +205,8 @@ final class PilotSocketTransport: PilotTransport {
         runningID = nil
         receiver?.cancel()
         receiver = nil
+        pinger?.cancel()
+        pinger = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         continuation.finish(throwing: streamError)

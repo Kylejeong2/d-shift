@@ -8,11 +8,12 @@ enum PilotApprovalKey {
     private static let escapeKeyCode: UInt16 = 53
 
     static func answer(
-        keyCode: UInt16, flags: NSEvent.ModifierFlags, isRepeat: Bool, elapsed: TimeInterval
+        keyCode: UInt16, flags: NSEvent.ModifierFlags, isRepeat: Bool, elapsed: TimeInterval,
+        isReturnArmed: Bool = true
     ) -> Bool? {
         guard !isRepeat, flags.isDisjoint(with: [.command, .control, .option, .shift]) else { return nil }
         if keyCode == escapeKeyCode { return false }
-        return returnKeyCodes.contains(keyCode) && elapsed >= minimumReadingTime ? true : nil
+        return isReturnArmed && returnKeyCodes.contains(keyCode) && elapsed >= minimumReadingTime ? true : nil
     }
 }
 
@@ -30,6 +31,7 @@ final class PilotPanel: NSPanel {
     private var isPlacing = false
     private var isWorking = false
     private var confirmingSince: TimeInterval?
+    private var isReturnArmed = false
 
     override var canBecomeKey: Bool { true }
 
@@ -94,13 +96,16 @@ final class PilotPanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         guard !event.carriesMarker(marker) else { return }
-        if event.type == .keyDown, let confirmingSince,
-            let isApproved = PilotApprovalKey.answer(
+        if event.type == .keyDown, let confirmingSince {
+            let answer = PilotApprovalKey.answer(
                 keyCode: event.keyCode, flags: event.modifierFlags, isRepeat: event.isARepeat,
-                elapsed: event.timestamp - confirmingSince)
-        {
+                elapsed: event.timestamp - confirmingSince, isReturnArmed: isReturnArmed)
+            guard let answer else {
+                isReturnArmed = false
+                return
+            }
             releaseFocus()
-            isApproved ? state.onApprove() : state.onDecline()
+            answer ? state.onApprove() : state.onDecline()
             return
         }
         super.sendEvent(event)
@@ -124,6 +129,7 @@ final class PilotPanel: NSPanel {
             if !wasWorking { releaseFocus() }
         case .confirming:
             confirmingSince = ProcessInfo.processInfo.systemUptime
+            isReturnArmed = true
             show()
             makeKey()
         case .idle, .listening, .paused, .finished, .failed:

@@ -93,14 +93,25 @@ enum PilotProtocol {
         case "response.steer.failed":
             return [.steerFailed(errorMessage(event) ?? "The model could not take the new instruction.")]
         case "response.failed", "error":
-            throw PilotError.transport(errorMessage(event) ?? "The model server reported an error.")
+            let message = errorMessage(event) ?? "The model server reported an error."
+            throw isModelUnavailable(event) ? PilotError.modelUnavailable(message) : PilotError.transport(message)
         default:
             return []
         }
     }
 
+    private static func nestedError(_ event: JSON) -> JSON? {
+        event["error"] as? JSON ?? (event["response"] as? JSON)?["error"] as? JSON
+    }
+
+    private static func isModelUnavailable(_ event: JSON) -> Bool {
+        let error = nestedError(event) ?? event
+        return error["code"] as? String == "model_not_found"
+            || ["model", "service_tier"].contains(error["param"] as? String)
+    }
+
     static func errorMessage(_ event: JSON) -> String? {
-        let nested = event["error"] as? JSON ?? (event["response"] as? JSON)?["error"] as? JSON
+        let nested = nestedError(event)
         return [nested?["message"], event["message"], nested?["code"], event["code"], event["error"]]
             .lazy.compactMap { $0 as? String }.first { !$0.isEmpty }
     }

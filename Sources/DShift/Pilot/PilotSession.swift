@@ -27,6 +27,7 @@ final class PilotSession {
     private let environment: PilotEnvironment
     private let makeTransport: (PilotModel) throws -> PilotTransport
     private let fallback: (PilotModel) -> PilotModel?
+    private let firstEventTimeout: Duration
     private var transport: PilotTransport?
     private var connection: Task<Void, Error>?
     private var runTask: Task<Void, Never>?
@@ -36,23 +37,27 @@ final class PilotSession {
     private var message = ""
     private var queuedText: [String] = []
     private var pendingSteers: [String] = []
+    private var deliveredSteers = 0
     private var isAwaitingContinuation = false
     private var steps = 0
     private var needsImage = true
     private var interruptions = 0
-    private var hasFinishedRun = false
+    private var isResponding = false
+    private var silenceTimer: Task<Void, Error>?
     private var resumeWaiter: CheckedContinuation<Void, Never>?
     private var approvalWaiter: CheckedContinuation<Bool, Never>?
 
     init(
         environment: PilotEnvironment, model: PilotModel,
         makeTransport: @escaping (PilotModel) throws -> PilotTransport,
-        fallback: @escaping (PilotModel) -> PilotModel? = { _ in nil }
+        fallback: @escaping (PilotModel) -> PilotModel? = { _ in nil },
+        firstEventTimeout: Duration = .seconds(30)
     ) {
         self.environment = environment
         self.model = model
         self.makeTransport = makeTransport
         self.fallback = fallback
+        self.firstEventTimeout = firstEventTimeout
     }
 
     var isRunning: Bool { runTask != nil }
@@ -64,7 +69,7 @@ final class PilotSession {
             self.transport = transport
             connection = Task { try await transport.connect() }
         } catch {
-            Log.info("pilot", "warm up failed: \(error.localizedDescription)")
+            Log.info("pilot", "warm up failed: \(Self.kind(of: error))")
         }
     }
 
@@ -74,10 +79,14 @@ final class PilotSession {
         warmUp()
     }
 
-    func submit(_ text: String) {
+    func submit(_ text: String, resumes: Bool = true) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard isRunning else { return start(text) }
+        if phase == .paused, !resumes {
+            queuedText.append(text)
+            return
+        }
         interruptions += 1
         if approvalWaiter != nil { resolveApproval(false) }
         queueOrSteer(text)
@@ -129,6 +138,7 @@ final class PilotSession {
         message = ""
         queuedText = []
         pendingSteers = []
+        deliveredSteers = 0
         isAwaitingContinuation = false
         phase = .working("Starting")
         runTask = Task { [weak self] in await self?.run(text) }
@@ -139,7 +149,8 @@ final class PilotSession {
         connection = nil
         transport?.close()
         transport = nil
-        hasFinishedRun = false
+        silenceTimer?.cancel()
+        isResponding = false
     }
 
     private func run(_ text: String) async {
@@ -156,14 +167,14 @@ final class PilotSession {
             try await converse(text + "\n\n" + PilotPrompt.render(snapshot), jpeg: snapshot.jpeg)
         } catch {
             guard !Task.isCancelled else { return }
-            Log.info("pilot", "run failed: \(error.localizedDescription)")
+            Log.info("pilot", "run failed: \(Self.kind(of: error))")
             disconnect()
             finish(.failed(error.localizedDescription))
         }
     }
 
     private func converse(_ opening: String, jpeg: Data?) async throws {
-        var mayReconnect = hasFinishedRun
+        var mayReconnect = connection != nil
         while true {
             do {
                 try await exchange(opening, jpeg: jpeg)
@@ -171,17 +182,21 @@ final class PilotSession {
             } catch {
                 try Task.checkCancellation()
                 guard metrics.actions == 0 else { throw error }
-                if mayReconnect {
-                    mayReconnect = false
-                } else if let next = fallback(model) {
-                    Log.info("pilot", "\(model.model) unavailable, using \(next.model): \(error.localizedDescription)")
+                if case .modelUnavailable = error as? PilotError, let next = fallback(model) {
+                    Log.info("pilot", "\(model.model) unavailable, using \(next.model)")
                     model = next
+                } else if mayReconnect {
+                    mayReconnect = false
                 } else {
                     throw error
                 }
                 disconnect()
                 calls = []
                 message = ""
+                queuedText = pendingSteers + queuedText
+                pendingSteers = []
+                deliveredSteers = 0
+                isAwaitingContinuation = false
             }
         }
     }
@@ -193,20 +208,43 @@ final class PilotSession {
             connection = Task { try await transport.connect() }
         }
         guard let transport else { return }
+        defer { if self.transport === transport { silenceTimer?.cancel() } }
+        limitSilence(on: transport)
         try await connection?.value
+        try Task.checkCancellation()
         try await transport.send(.user(text: opening, jpeg: jpeg))
         for try await event in transport.events {
             try Task.checkCancellation()
+            silenceTimer?.cancel()
             if try await handle(event, on: transport) { return }
+            try Task.checkCancellation()
+            limitSilence(on: transport)
         }
+        try Task.checkCancellation()
         throw PilotError.transport("The connection to the model closed.")
+    }
+
+    private func limitSilence(on transport: PilotTransport) {
+        silenceTimer?.cancel()
+        let limit = isResponding ? firstEventTimeout * 3 : firstEventTimeout
+        silenceTimer = Task {
+            try await Task.sleep(for: limit)
+            Log.info("pilot", "the model went silent")
+            transport.close()
+        }
+    }
+
+    private static func kind(of error: Error) -> String {
+        (error as? PilotError)?.kind ?? "\(type(of: error))"
     }
 
     private func handle(_ event: PilotStreamEvent, on transport: PilotTransport) async throws -> Bool {
         switch event {
         case .responseStarted:
+            isResponding = true
             isAwaitingContinuation = false
-            pendingSteers = []
+            pendingSteers.removeFirst(min(deliveredSteers, pendingSteers.count))
+            deliveredSteers = 0
             calls = []
             message = ""
         case .text(let delta):
@@ -228,8 +266,11 @@ final class PilotSession {
             }
             let actions = calls[index].parser.finish(arguments)
             await run(actions, in: index)
+            try Task.checkCancellation()
             calls[index].isFinished = true
         case .responseFinished(_, let steered, let input, let cached, let output):
+            isResponding = false
+            deliveredSteers = pendingSteers.count
             metrics.recordStep(input: input, cached: cached, output: output)
             return try await advance(steered: steered, on: transport)
         case .steerFailed:
@@ -291,6 +332,7 @@ final class PilotSession {
             do {
                 let action = try result.get()
                 try await perform(action, closedAt: closedAt)
+                guard !Task.isCancelled else { return }
                 calls[index].log.append("\(action.name): ok")
                 if case .look = action { needsImage = true }
             } catch {
@@ -342,7 +384,7 @@ final class PilotSession {
         metrics.recordAction(closedAt: closedAt)
         let task = Task { try await environment.perform(action) }
         actionTask = task
-        defer { actionTask = nil }
+        defer { if actionTask == task { actionTask = nil } }
         do {
             try await task.value
         } catch is CancellationError {
@@ -401,7 +443,6 @@ final class PilotSession {
     private func finish(_ phase: PilotPhase) {
         metrics.finish()
         runTask = nil
-        hasFinishedRun = true
         Log.info("pilot", "\(model.model) \(metrics.summary(for: model))")
         self.phase = phase
     }

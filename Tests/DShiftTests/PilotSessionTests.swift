@@ -223,7 +223,7 @@ struct PilotSessionTests {
 
     @Test func fallsBackWhenTheFirstModelIsUnavailable() async throws {
         let broken = FakeTransport()
-        broken.connectError = PilotError.transport("no access")
+        broken.connectError = PilotError.modelUnavailable("no access")
         let models = PilotModels.all
         let session = PilotSession(
             environment: environment, model: models[0],
@@ -232,6 +232,107 @@ struct PilotSessionTests {
         session.submit("make it bold")
         try await wait { transport.sent.count == 1 }
         #expect(session.model == models[1])
+        session.stop()
+    }
+
+    @Test func reconnectsToTheSameModelAfterAWarmConnectionDrops() async throws {
+        let dropped = FakeTransport()
+        var transports = [dropped, transport]
+        let models = PilotModels.all
+        let session = PilotSession(
+            environment: environment, model: models[0], makeTransport: { _ in transports.removeFirst() },
+            fallback: { _ in models[1] })
+        session.warmUp()
+        dropped.close()
+        session.submit("make it bold")
+        try await wait { transport.sent.count == 1 }
+        #expect(session.model == models[0])
+        session.stop()
+    }
+
+    @Test func networkErrorsDoNotSwitchModels() async throws {
+        transport.connectError = PilotError.transport("offline")
+        let models = PilotModels.all
+        let session = PilotSession(
+            environment: environment, model: models[0], makeTransport: { [transport] _ in transport },
+            fallback: { _ in models[1] })
+        session.submit("make it bold")
+        try await wait { session.phase == .failed("offline") }
+        #expect(session.model == models[0])
+    }
+
+    @Test func keepsAddedInstructionsWhenTheConnectionRetries() async throws {
+        let dropped = FakeTransport()
+        var transports = [dropped, transport]
+        let session = PilotSession(
+            environment: environment, model: PilotModels.all[0], makeTransport: { _ in transports.removeFirst() })
+        session.warmUp()
+        session.submit("make it bold")
+        try await wait { dropped.sent.count == 1 }
+        dropped.emit(.responseStarted(id: "a"))
+        session.submit("and italic")
+        try await wait { dropped.steers == ["and italic"] }
+        dropped.close()
+        try await wait { transport.sent.count == 1 }
+        transport.call("b", #"{"actions":[{"do":"press","element":1}]}"#)
+        try await wait { transport.sent.count == 2 }
+        guard case .toolResults(_, let userText) = transport.sent[1] else {
+            Issue.record("expected tool results")
+            return
+        }
+        #expect(userText == "and italic")
+        session.stop()
+    }
+
+    @Test func givesUpOnASilentConnection() async throws {
+        let session = PilotSession(
+            environment: environment, model: PilotModels.all[0], makeTransport: { [transport] _ in transport },
+            firstEventTimeout: .milliseconds(20))
+        session.submit("make it bold")
+        try await wait { if case .failed = session.phase { true } else { false } }
+        #expect(transport.isClosed)
+    }
+
+    @Test func startsAgainWhileAStoppedActionIsStillReturning() async throws {
+        let second = FakeTransport()
+        var transports = [transport, second]
+        let session = PilotSession(
+            environment: environment, model: PilotModels.all[0], makeTransport: { _ in transports.removeFirst() })
+        var release: CheckedContinuation<Void, Never>?
+        environment.onPerform = { _ in await withCheckedContinuation { release = $0 } }
+        session.submit("make it bold")
+        try await wait { transport.sent.count == 1 }
+        transport.call("a", #"{"actions":[{"do":"press","element":1},{"do":"type","text":"x"}]}"#)
+        try await wait { release != nil }
+        session.stop()
+        environment.onPerform = nil
+        session.submit("try again")
+        release?.resume()
+        try await wait { second.sent.count == 1 }
+        second.emit(.responseStarted(id: "b"), .text("Done again."))
+        second.finishResponse("b")
+        try await wait { session.phase == .finished("Done again.") }
+        #expect(!environment.performed.contains(.type("x")))
+    }
+
+    @Test func speechWhilePausedWaitsForResume() async throws {
+        let session = makeSession()
+        environment.onPerform = { _ in await session.pause() }
+        session.submit("make it bold")
+        try await wait { transport.sent.count == 1 }
+        transport.call("a", #"{"actions":[{"do":"press","element":1}]}"#)
+        try await wait { session.phase == .paused }
+        session.submit("make it red instead", resumes: false)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(session.phase == .paused)
+        environment.onPerform = nil
+        session.resume()
+        try await wait { transport.sent.count == 2 }
+        guard case .toolResults(_, let userText) = transport.sent[1] else {
+            Issue.record("expected tool results")
+            return
+        }
+        #expect(userText == "make it red instead")
         session.stop()
     }
 }

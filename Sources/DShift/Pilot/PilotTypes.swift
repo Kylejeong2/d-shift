@@ -6,7 +6,20 @@ enum PilotError: LocalizedError, Equatable {
     case declined(String)
     case elementNotFound(Int)
     case transport(String)
+    case modelUnavailable(String)
     case missingPermission(String)
+
+    var kind: String {
+        switch self {
+        case .invalidAction: "invalid action"
+        case .blocked: "blocked"
+        case .declined: "declined"
+        case .elementNotFound: "element not found"
+        case .transport: "transport"
+        case .modelUnavailable: "model unavailable"
+        case .missingPermission: "missing permission"
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -14,7 +27,7 @@ enum PilotError: LocalizedError, Equatable {
         case .blocked(let reason): "Blocked: \(reason)"
         case .declined(let reason): "The user declined: \(reason)"
         case .elementNotFound(let id): "Element \(id) is no longer on screen. Use the newest observation."
-        case .transport(let reason): reason
+        case .transport(let reason), .modelUnavailable(let reason): reason
         case .missingPermission(let name): "\(name) permission is not granted."
         }
     }

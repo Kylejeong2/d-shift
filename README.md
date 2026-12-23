@@ -6,6 +6,7 @@ A screen-aware AI sidebar for macOS. Double-tap **Shift** anywhere, ask a questi
 - **Remembers you, locally.** Memory is a plain folder of markdown files on your Mac. The model searches it with `grep`/`rg` and saves what it learns about you in the background, without cluttering the chat.
 - **Stays out of the way.** A translucent, non-activating panel that floats over every app and Space, never steals focus from the app you're asking about, and is hidden from screen recordings.
 - **Acts in your apps, in the background (optional).** If you have Codex with Computer Use, D-Shift can hand it tasks like "reply to Sam in Messages". Codex operates the app in the background while you keep working, and you approve every task first.
+- **Drives your Mac in real time with Pilot (optional).** Double-tap **Option**, say or type what you want, and watch it click and type. Move your mouse and it pauses. See [Pilot mode](#pilot-mode).
 - **Multiple chats.** Tabs, each with its own conversation and model session, plus live token, context-window, cache, and cost stats per chat.
 
 > Status: early (v0.x). macOS only. Expect rough edges and breaking changes.
@@ -44,7 +45,8 @@ Double-tap **Shift** to open or close the sidebar.
 | Permission | Why | When it's requested |
 |---|---|---|
 | Accessibility | Detect double-Shift, read the focused window's accessibility tree, follow the active app | First launch |
-| Screen Recording | The `take_screenshot` tool | The first time the model takes a screenshot |
+| Screen Recording | The `take_screenshot` tool and Pilot mode | The first time the model takes a screenshot, or the first time you open Pilot |
+| Microphone | Speaking to Pilot | The first time you turn on Pilot's microphone |
 
 The downloaded app asks for these as D-Shift. When you launch with `swift run`, macOS attributes them to your **terminal app** instead. Grant them to the terminal and relaunch.
 
@@ -63,6 +65,25 @@ The downloaded app asks for these as D-Shift. When you launch with `swift run`, 
 | Open memory folder | Menu bar icon > Open Memory Folder |
 
 The row above the input shows, for the current chat: how full the context window was on the last request, total input and output tokens, the prompt-cache hit rate, and an estimated cost at list prices.
+
+## Pilot mode
+
+Pilot operates your Mac while you watch. It needs an OpenAI API key: menu bar icon > Set OpenAI API Key.
+
+| Action | How |
+|---|---|
+| Open Pilot | Double-tap Option |
+| Give an instruction | Type and press Return, or turn on the microphone and speak |
+| Change your mind | Type or speak again while it works |
+| Pause | Move the mouse, click or type. Pilot continues when you click Resume or say "continue" |
+| Stop | Double-tap Option, press Esc twice, click Stop or say "stop" |
+| Approve | Pilot asks before it sends, deletes, buys and similar. Press Return or click Approve. Speech can decline but never approve |
+
+Pilot never operates terminals, password managers, password fields, system permission prompts or D-Shift itself. These rules and the approval prompts run on your Mac and match known apps and button labels, so they can miss an unusual one. Watch it work, and don't leave it alone with anything you can't undo.
+
+Pick a model in the panel. The default is GPT-6.2 Sol on OpenAI's Ultrafast tier, which costs more than standard processing. If your key can't use it, Pilot moves to GPT-6.1 Sol Ultrafast and then GPT-6.1 Terra. Each run shows its time to first action, step time and estimated cost.
+
+To compare models on your own Mac, run `swift run DShift --pilot-bench`. It opens a test window, uses your API key and takes over the mouse. Research, design and speed targets are in [docs/pilot-prd.md](docs/pilot-prd.md).
 
 ## How it works
 
@@ -118,6 +139,10 @@ Settings are read from the environment first, then `./.env`, then `~/.config/dsh
 |---|---|---|
 | `ANTHROPIC_API_KEY` | none (required) | API key. The app asks for it on first use if it isn't set elsewhere. Change it from the menu bar icon > Change API Key. |
 | `DSHIFT_DATA_DIR` | `~/Library/Application Support/DShift` | Memory and chat history location |
+| `OPENAI_API_KEY` | none | Pilot mode and its voice input |
+| `DEEPSEEK_API_KEY` | none | Pilot's DeepSeek Flash option |
+| `DSHIFT_PILOT_MODEL_ID` | `fastest` | Pilot's starting model: `fastest`, `sol61`, `terra`, `deepseek` or `custom`. A choice made in the panel wins |
+| `DSHIFT_PILOT_BASE_URL`, `DSHIFT_PILOT_MODEL`, `DSHIFT_PILOT_API_KEY` | none | A custom server that speaks the OpenAI Responses API with image input |
 | `DSHIFT_CODEX_PATH` | auto-detected | Path to the `codex` CLI, for computer use ([docs/tools.md](docs/tools.md)) |
 
 Model settings live in `Sources/DShift/Chat/ClaudeClient.swift`: the model (`claude-opus-5-5`) and effort (`low`, for fast sidebar answers).
@@ -128,6 +153,8 @@ Model settings live in `Sources/DShift/Chat/ClaudeClient.swift`: the model (`cla
 - Screen context (the app and window name on every message, the accessibility snapshot when the model calls `read_screen`, and screenshots when it takes one) and the memory overview are sent to the Anthropic API with your questions. Don't use D-Shift on screens you aren't comfortable sending.
 - The sidebar excludes itself from screenshots and screen recordings.
 - Computer-use tasks are sent to Codex (OpenAI) along with whatever Codex sees in the apps it operates. Each task needs your approval.
+- While Pilot works, it sends the front app's accessibility text and screenshots of that display to the model you picked. Other windows on the display can be in the screenshot. Password managers that are running are left out.
+- While Pilot's microphone is on, speech is sent to OpenAI for transcription. D-Shift doesn't write Pilot's screenshots or audio to disk.
 - Memory search strips `ANTHROPIC_API_KEY` from the environment of the commands it runs.
 - Because memory is saved automatically, text on your screen could in principle influence what gets saved (prompt injection). Writes are confined to markdown files in the memory folder; review it occasionally.
 
@@ -158,6 +185,7 @@ Sources/DShift/
 ├── Chat/      chat model and agent loop, tabs, Claude streaming client, usage
 ├── Context/   accessibility snapshots, active-app tracking
 ├── Memory/    memory folder, chat history log
+├── Pilot/     real-time computer control: model link, input, safety policy, voice, panel
 ├── Tools/     tool protocol and registry, screen tools, memory tools, shell policy
 └── UI/        SwiftUI views
 Tests/DShiftTests/
