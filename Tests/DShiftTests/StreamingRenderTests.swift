@@ -229,6 +229,33 @@ struct StreamingRenderTests {
         #expect(userEntry.renderedSegments.isEmpty)
     }
 
+    @Test @MainActor func finishedTextSurvivesFlushAndLaterStreaming() {
+        let restored = "Hi **there**\n\nSecond *paragraph*\n```\ncode\n```"
+        let flushed = TextEntry(role: .assistant, text: restored)
+        flushed.flush()
+        #expect(flushed.renderedSegments == RenderedSegment.render(restored))
+
+        let continued = TextEntry(role: .assistant, text: restored)
+        continued.enqueue("\nand **more**")
+        continued.flush()
+        #expect(continued.text == restored + "\nand **more**")
+        #expect(continued.renderedSegments == RenderedSegment.render(continued.text))
+
+        let user = TextEntry(role: .user, text: "plain **user** text")
+        user.flush()
+        #expect(user.renderedSegments.isEmpty)
+    }
+
+    @Test @MainActor func readingRenderedSegmentsPublishesNothing() {
+        let entry = TextEntry(role: .assistant, text: "Hi **there**")
+        var changes = 0
+        let subscription = entry.objectWillChange.sink { changes += 1 }
+        defer { subscription.cancel() }
+        #expect(entry.renderedSegments == RenderedSegment.render(entry.text))
+        #expect(entry.renderedSegments == RenderedSegment.render(entry.text))
+        #expect(changes == 0)
+    }
+
     @Test @MainActor func taskRowElapsedFormattingAndLiveTimerState() {
         let start = Date(timeIntervalSinceReferenceDate: 1000)
         #expect(TaskRow.formatElapsed(from: start, to: start.addingTimeInterval(0)) == "0.0s")
