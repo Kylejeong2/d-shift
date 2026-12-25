@@ -5,14 +5,29 @@ on:
 permissions:
   contents: read
 jobs:
-  lint:
+  parity:
     strategy:
+      fail-fast: false
       matrix:
-        rep: [1, 2, 3, 4, 5, 6]
-    runs-on: ubuntu-24.04
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Check formatting and lint
-        run: ./scripts/format.sh --check
+          fetch-depth: 0
+      - run: |
+          if [ "$RUNNER_OS" = macOS ]; then sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"; fi
+          echo "BENCH version $(swift format --version)"
+          for ref in main feat/pilot-mode feat/inkling-local-model feat/jarvis-mode 'main~3' 'main~8' 'main~14' ; do
+            git checkout -q --detach "origin/$ref"
+            for mode in asis mangled; do
+              if [ $mode = mangled ]; then
+                find Sources Tests -name '*.swift' | LC_ALL=C sort | while read -r f; do sed -e 's/^        /      /' -e 's/, /,/' -e 's/ {$/{/' "$f" > /tmp/x && cat /tmp/x > "$f"; done
+              fi
+              rc=0; swift format lint --strict --recursive --parallel Sources Tests Package.swift > /tmp/o 2>&1 || rc=$?
+              sum=$(sed "s#$PWD/##" /tmp/o | grep -E '(error|warning): \[' | LC_ALL=C sort | cksum)
+              echo "BENCH $ref $mode exit=$rc findings=$(grep -cE '(error|warning): \[' /tmp/o || true) sum=$sum"
+            done
+            git checkout -q -- .
+          done
