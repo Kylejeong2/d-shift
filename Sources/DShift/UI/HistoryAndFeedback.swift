@@ -19,56 +19,57 @@ private struct HistoryList: View {
     @ObservedObject var store: ChatStore
     let onOpen: () -> Void
 
-    @State private var chats: [SavedChat] = []
-    @State private var isLoading = true
-    @State private var query = ""
+    @State private var history = HistorySearch()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Search chats", text: $query)
+            TextField("Search chats", text: $history.query)
                 .textFieldStyle(.plain)
                 .scaledFont(13)
                 .padding(8)
                 .background(Theme.surfaceFill, in: Theme.innerShape)
-            if isLoading {
+            if let visible = history.visible {
+                if visible.isEmpty {
+                    Text(history.chats?.isEmpty == true ? "No saved chats yet." : "No matches.")
+                        .scaledFont(12)
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                } else {
+                    list(visible)
+                }
+            } else {
                 ProgressView()
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if filtered.isEmpty {
-                Text(chats.isEmpty ? "No saved chats yet." : "No matches.")
-                    .scaledFont(12)
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(filtered) { chat in
-                            HistoryRow(chat: chat, isOpen: store.chats.contains { $0.id == chat.id }) {
-                                store.open(chat)
-                                onOpen()
-                            } onDelete: {
-                                ChatArchive.delete(chat.id)
-                                withAnimation(.fadeUp) { chats.removeAll { $0.id == chat.id } }
-                            }
-                        }
-                    }
-                }
             }
         }
         .padding(10)
         .frame(width: 320, height: 380, alignment: .top)
         .task {
-            chats = await ChatArchive.listAsync()
-            isLoading = false
+            let chats = await ChatArchive.listAsync()
+            history.load(chats)
+        }
+        .task(id: history.chats == nil ? nil : history.needle) {
+            guard let chats = history.chats else { return }
+            let needle = history.needle
+            guard let matches = await HistorySearch.matches(for: needle, in: chats) else { return }
+            history.show(matches, for: needle)
         }
     }
 
-    private var filtered: [SavedChat] {
-        let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return chats }
-        return chats.filter { chat in
-            chat.title.localizedCaseInsensitiveContains(needle)
-                || chat.entries.contains { $0.text.localizedCaseInsensitiveContains(needle) }
+    private func list(_ visible: [SavedChat]) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(visible) { chat in
+                    HistoryRow(chat: chat, isOpen: store.chats.contains { $0.id == chat.id }) {
+                        store.open(chat)
+                        onOpen()
+                    } onDelete: {
+                        ChatArchive.delete(chat.id)
+                        withAnimation(.fadeUp) { history.remove(chat.id) }
+                    }
+                }
+            }
         }
     }
 }

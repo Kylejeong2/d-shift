@@ -82,6 +82,21 @@ struct ChatArchiveTests {
         #expect(listed.map(\.id) == [newer.id, older.id])
     }
 
+    @Test func manyChatsListNewestFirstAroundDamagedOnes() throws {
+        let dir = ChatArchiveTestFixture.makeTempDir()
+        defer { ChatArchiveTestFixture.removeDir(dir) }
+        let chats = (0..<40).map {
+            ChatArchiveTestFixture.makeChat(title: "\($0)", updatedAtSeconds: 1_700_000_000 + TimeInterval($0))
+        }
+        for chat in chats.shuffled() { ChatArchive.save(chat, apiMessages: [], attachments: [], in: dir) }
+        ChatArchive.flush()
+        let damaged = Set([0, 7, 8, 9, 39].map { chats[$0].id })
+        for id in damaged { try TestFS.writeUTF8("{", to: TestFS.child("\(id)/chat.json", in: dir)) }
+
+        let expected = chats.reversed().map(\.id).filter { !damaged.contains($0) }
+        #expect(ChatArchive.list(in: dir).map(\.id) == expected)
+    }
+
     @Test func oneDamagedChatDoesNotHideTheRest() throws {
         let dir = ChatArchiveTestFixture.makeTempDir()
         defer { ChatArchiveTestFixture.removeDir(dir) }

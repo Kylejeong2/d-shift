@@ -30,6 +30,9 @@ struct SavedChat: Codable, Identifiable {
 enum ChatArchive {
     static let dir = Config.directory("chats", in: Storage.historyDir)
 
+    /// Caps the threads used to decode or search chats, so a large history doesn't take over every core.
+    static let readers = min(4, ProcessInfo.processInfo.activeProcessorCount)
+
     private static let ioQueue = DispatchQueue(label: "dshift.chat-archive", qos: .utility)
 
     private static func makeEncoder() -> JSONEncoder {
@@ -68,19 +71,29 @@ enum ChatArchive {
 
     /// Newest first. Skips folders that fail to decode rather than failing the whole list.
     static func list(in directory: URL = dir) -> [SavedChat] {
-        let decoder = makeDecoder()
         let folders =
             (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return
-            folders
-            .compactMap { try? Data(contentsOf: $0.appendingPathComponent("chat.json")) }
-            .compactMap { try? decoder.decode(SavedChat.self, from: $0) }
-            .sorted { $0.updatedAt > $1.updatedAt }
+        var chats = [SavedChat?](repeating: nil, count: folders.count)
+        chats.withUnsafeMutableBufferPointer { buffer in
+            let slots = buffer
+            DispatchQueue.concurrentPerform(iterations: readers) { reader in
+                let decoder = makeDecoder()
+                for index in stride(from: reader, to: folders.count, by: readers) {
+                    autoreleasepool {
+                        let file = folders[index].appendingPathComponent("chat.json")
+                        slots[index] = (try? Data(contentsOf: file)).flatMap {
+                            try? decoder.decode(SavedChat.self, from: $0)
+                        }
+                    }
+                }
+            }
+        }
+        return chats.compactMap { $0 }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     static func listAsync(in directory: URL = dir) async -> [SavedChat] {
         await withCheckedContinuation { continuation in
-            ioQueue.async {
+            ioQueue.async(qos: .userInitiated, flags: .enforceQoS) {
                 continuation.resume(returning: list(in: directory))
             }
         }
