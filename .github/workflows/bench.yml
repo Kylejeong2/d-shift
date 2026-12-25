@@ -5,90 +5,45 @@ on:
 permissions:
   contents: read
 jobs:
-  lint-linux:
-    runs-on: ubuntu-24.04
+  seed:
+    strategy:
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - run: |
-          swift --version; swift format --version
-          time ./scripts/format.sh --check
-      - name: Violations are still caught
-        run: |
-          printf 'import Foundation;\nfunc  x( ){ let a=1 ;print(a) }\n' > Sources/DShift/Bad.swift
-          if ./scripts/format.sh --check; then echo "BENCH linux missed it"; exit 1; else echo "BENCH linux caught it"; fi
+      - run: echo "key=${{ matrix.os }}-$ImageVersion" >> "$GITHUB_ENV"
+      - run: swift build --build-tests
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/arm64-apple-macosx/debug/ModuleCache
+          key: modules-${{ env.key }}
   build:
+    needs: seed
     strategy:
       fail-fast: false
       matrix:
-        rep: [1, 2, 3]
-        variant: [base, onepass, noindex, wmo]
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - run: |
-          s=$(date +%s)
-          case "${{ matrix.variant }}" in
-            base) swift build ;;
-            onepass) swift build --build-tests ;;
-            noindex) swift build --build-tests --disable-index-store ;;
-            wmo) swift build --build-tests --disable-index-store -Xswiftc -wmo -Xswiftc -num-threads -Xswiftc 4 ;;
-          esac
-          m=$(date +%s)
-          if [ "${{ matrix.variant }}" = base ]; then ./scripts/test.sh > t.log 2>&1 || { tail -50 t.log; exit 1; }; else ./scripts/test.sh --skip-build > t.log 2>&1 || { tail -50 t.log; exit 1; }; fi
-          e=$(date +%s)
-          tail -3 t.log
-          echo "BENCH ${{ matrix.variant }} build=$((m-s)) test=$((e-m)) total=$((e-s))"
-  toolchain:
-    strategy:
-      fail-fast: false
-      matrix:
-        rep: [1, 2]
-        include:
-          - { os: macos-26, xcode: default }
-          - { os: macos-15, xcode: newest }
+        rep: [1, 2, 3, 4, 5, 6]
+        os: [macos-15, macos-26]
+        cache: [cold, cached]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - run: |
-          if [ "${{ matrix.xcode }}" = newest ]; then sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"; fi
-          swift --version
-          s=$(date +%s); swift build --build-tests --disable-index-store; m=$(date +%s)
-          ./scripts/test.sh --skip-build > t.log 2>&1 || { tail -50 t.log; exit 1; }
-          e=$(date +%s); tail -3 t.log
-          echo "BENCH ${{ matrix.os }}-${{ matrix.xcode }} build=$((m-s)) test=$((e-m)) total=$((e-s))"
-  probe:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: echo "key=${{ matrix.os }}-$ImageVersion" >> "$GITHUB_ENV"; swift --version
+      - name: Restore
+        id: restore
+        if: matrix.cache == 'cached'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          persist-credentials: false
-      - run: |
-          t() { local n=$1; shift; local s=$(date +%s); "$@" > out.log 2>&1 || { tail -40 out.log; exit 1; }; echo "BENCH probe $n $(( $(date +%s)-s ))s"; }
-          b="swift build --build-tests --disable-index-store"
-          sysctl -n hw.ncpu hw.memsize; swift --version; echo "image $ImageVersion"
-          t cold $b
-          du -sh .build; find .build -maxdepth 4 -type d | xargs du -sh | sort -h | tail -15
-          find .build ~/Library/Developer ~/.cache /var/folders -name 'ModuleCache*' -maxdepth 8 2>/dev/null | xargs -I{} du -sh {} || true
-          mc=$(find .build -type d -name ModuleCache | head -1); echo "mc=$mc"
-          t noop $b
-          printf '\n// edited\nprivate func probeEdit() -> Int { 1 }\n' >> Sources/DShift/Chat/ChatModel.swift
-          t incremental-one-file $b
-          printf '\nfunc probeInternal() -> Int { 1 }\n' >> Sources/DShift/App/Config.swift
-          t incremental-internal-api $b
-          t tar-build tar --zstd -cf /tmp/build.tzst .build; ls -la /tmp/build.tzst
-          rm -rf .build; t untar-build tar --zstd -xf /tmp/build.tzst
-          t noop-after-untar $b
-          find Sources Tests -name '*.swift' -exec touch {} +
-          t all-sources-touched $b
-          if [ -n "$mc" ]; then tar --zstd -cf /tmp/mc.tzst "$mc"; ls -la /tmp/mc.tzst; fi
-          rm -rf .build; t clean-warm-disk $b
-          rm -rf .build; if [ -n "$mc" ]; then t untar-mc tar --zstd -xf /tmp/mc.tzst; fi; t clean-with-modulecache $b
+          path: .build/arm64-apple-macosx/debug/ModuleCache
+          key: modules-${{ env.key }}
+      - run: echo "BENCH hit=${{ steps.restore.outputs.cache-hit }}"
+      - name: Build
+        run: swift build
+      - name: Test
+        run: ./scripts/test.sh
