@@ -5,45 +5,14 @@ on:
 permissions:
   contents: read
 jobs:
-  seed:
+  lint:
     strategy:
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - run: echo "key=${{ matrix.os }}-$ImageVersion" >> "$GITHUB_ENV"
-      - run: swift build --build-tests
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build/arm64-apple-macosx/debug/ModuleCache
-          key: modules-${{ env.key }}
-  build:
-    needs: seed
-    strategy:
-      fail-fast: false
       matrix:
         rep: [1, 2, 3, 4, 5, 6]
-        os: [macos-15, macos-26]
-        cache: [cold, cached]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - run: echo "key=${{ matrix.os }}-$ImageVersion" >> "$GITHUB_ENV"; swift --version
-      - name: Restore
-        id: restore
-        if: matrix.cache == 'cached'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build/arm64-apple-macosx/debug/ModuleCache
-          key: modules-${{ env.key }}
-      - run: echo "BENCH hit=${{ steps.restore.outputs.cache-hit }}"
-      - name: Build
-        run: swift build
-      - name: Test
-        run: ./scripts/test.sh
+      - name: Check formatting and lint
+        run: ./scripts/format.sh --check
