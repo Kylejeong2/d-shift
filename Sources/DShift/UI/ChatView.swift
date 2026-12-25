@@ -486,27 +486,15 @@ private struct TextRow: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
             VStack(alignment: .leading, spacing: 4) {
-                VStack(alignment: .leading, spacing: 8) {
-                    let segments = entry.renderedSegments
-                    ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-                        let isLast = index == segments.count - 1
-                        switch segment {
-                        case .prose(_, let attributed):
-                            (Text(attributed)
-                                + Text(entry.isStreaming && isLast ? " ▍" : "").foregroundColor(.secondary))
-                                .scaledFont(13)
-                                .lineSpacing(2)
-                        case .code(let code):
-                            CodeBlock(code: code)
-                        }
-                    }
-                }
-                .textSelection(.enabled)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.surfaceFill, in: Theme.surfaceShape)
-                .overlay(Theme.surfaceShape.strokeBorder(Theme.stroke))
+                ReplyBody(segments: entry.displayedSegments, showsCaret: entry.isStreaming)
+                    // The chunks turn into one text when streaming ends. Animating that swap would fade them over it.
+                    .transaction(value: entry.isStreaming) { if !entry.isStreaming { $0.animation = nil } }
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.surfaceFill, in: Theme.surfaceShape)
+                    .overlay(Theme.surfaceShape.strokeBorder(Theme.stroke))
                 if !entry.isStreaming, !entry.text.isEmpty, !entry.text.hasPrefix("_") {
                     MessageActions(text: entry.text)
                         .transition(.opacity)
@@ -517,6 +505,59 @@ private struct TextRow: View {
     }
 
     private static let userBubble = Color(red: 0.0, green: 0.36, blue: 0.82).opacity(0.92)
+}
+
+struct ReplyBody: View {
+    private static let lineSpacing: CGFloat = 2
+
+    let segments: [StreamedSegment]
+    let showsCaret: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                if segment.isCode {
+                    CodeBlock(segment: segment)
+                } else {
+                    ChunkedText(
+                        segment: segment, spacing: Self.lineSpacing,
+                        showsCaret: showsCaret && index == segments.count - 1
+                    )
+                    .scaledFont(13)
+                    .lineSpacing(Self.lineSpacing)
+                }
+            }
+        }
+    }
+}
+
+/// Stacks a segment's chunks so they look like one text. `spacing` must match the text's line spacing.
+private struct ChunkedText: View {
+    let segment: StreamedSegment
+    let spacing: CGFloat
+    var showsCaret = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            if !segment.settled.isEmpty {
+                SettledChunks(chunks: segment.settled, spacing: spacing).equatable()
+            }
+            if segment.settled.isEmpty || showsCaret || !segment.live.characters.isEmpty {
+                Text(segment.live) + Text(showsCaret ? " ▍" : "").foregroundColor(.secondary)
+            }
+        }
+    }
+}
+
+private struct SettledChunks: View, Equatable {
+    let chunks: [AttributedString]
+    let spacing: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(chunks.indices, id: \.self) { Text(chunks[$0]) }
+        }
+    }
 }
 
 private struct QueueView: View {
@@ -735,11 +776,11 @@ enum MessageSegment: Equatable {
 }
 
 private struct CodeBlock: View {
-    let code: String
+    let segment: StreamedSegment
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            Text(code)
+            ChunkedText(segment: segment, spacing: 0)
                 .scaledFont(11.5, design: .monospaced)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(10)

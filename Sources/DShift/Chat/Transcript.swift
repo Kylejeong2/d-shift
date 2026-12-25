@@ -93,21 +93,42 @@ enum RenderedSegment: Equatable {
     }
 }
 
+/// A segment as shown while a reply streams. `settled` chunks never change again, so only the short `live` rest is laid
+/// out on each frame. One newline is dropped between chunks because each starts on its own line.
+struct StreamedSegment: Equatable {
+    let isCode: Bool
+    var settled: [AttributedString] = []
+    var live: AttributedString
+
+    init(isCode: Bool, settled: [AttributedString], live: AttributedString) {
+        self.isCode = isCode
+        self.settled = settled
+        self.live = live
+    }
+
+    init(_ segment: RenderedSegment) {
+        switch segment {
+        case .prose(_, let attributed): self.init(isCode: false, settled: [], live: attributed)
+        case .code(let code): self.init(isCode: true, settled: [], live: AttributedString(code))
+        }
+    }
+}
+
 struct MarkdownCache {
+    static let chunkLength = 800
+
     private var tail = ""
     private var nextPartIndex = 0
     private var committedSegments: [RenderedSegment] = []
-    private var trailingSegment: RenderedSegment?
-    private var committedProsePrefix = ""
-    private var committedProseAttributed = AttributedString()
-    private var usedParagraphCache = false
+    private var committedStreamed: [StreamedSegment] = []
+    private var settledChunks: [AttributedString] = []
+    /// How many UTF-8 bytes of `tail` are covered by `settledChunks`.
+    private var settledLength = 0
+
+    private var isProse: Bool { nextPartIndex.isMultiple(of: 2) }
 
     var segments: [RenderedSegment] {
-        if let trailingSegment {
-            committedSegments + [trailingSegment]
-        } else {
-            committedSegments
-        }
+        committedSegments + [renderPart(tail, isClosed: false)].compactMap { $0 }
     }
 
     mutating func append(_ chunk: some StringProtocol) {
@@ -126,82 +147,104 @@ struct MarkdownCache {
             tail.removeSubrange(..<range.upperBound)
             searchStart = tail.startIndex
         }
-
-        updateTrailingSegment()
     }
 
+    /// Settles what has grown long enough, then returns every segment in its chunked form.
+    mutating func streamedSegments() -> [StreamedSegment] {
+        settleChunks()
+        return committedStreamed + [streamedPart(tail, isClosed: false)].compactMap { $0 }
+    }
+
+    /// Drops the chunks once the reply is complete and shown from `segments`.
     mutating func finalize() {
-        guard usedParagraphCache, nextPartIndex.isMultiple(of: 2) else { return }
-        let prose = tail.trimmingCharacters(in: .newlines)
-        if !prose.isEmpty {
-            trailingSegment = .prose(prose, RenderedSegment.parseMarkdown(prose))
-        }
-        resetProseParagraphCache()
+        committedStreamed = committedSegments.map(StreamedSegment.init)
+        settledChunks = []
+        settledLength = 0
     }
 
     private mutating func commitPart(_ part: String) {
-        if nextPartIndex.isMultiple(of: 2) {
-            let prose = part.trimmingCharacters(in: .newlines)
-            if !prose.isEmpty {
-                if case .prose(let cachedProse, let cachedAttributed) = trailingSegment,
-                    cachedProse == prose, !usedParagraphCache
-                {
-                    committedSegments.append(.prose(prose, cachedAttributed))
-                } else {
-                    committedSegments.append(.prose(prose, RenderedSegment.parseMarkdown(prose)))
-                }
+        if let segment = renderPart(part, isClosed: true) {
+            committedSegments.append(segment)
+            if settledChunks.isEmpty {
+                committedStreamed.append(StreamedSegment(segment))
+            } else if let streamed = streamedPart(part, isClosed: true) {
+                committedStreamed.append(streamed)
             }
-        } else {
-            committedSegments.append(.code(MessageSegment.extractCode(part, isClosed: true)))
         }
         nextPartIndex += 1
-        trailingSegment = nil
-        resetProseParagraphCache()
+        settledChunks = []
+        settledLength = 0
     }
 
-    private mutating func updateTrailingSegment() {
-        if nextPartIndex.isMultiple(of: 2) {
-            let prose = tail.trimmingCharacters(in: .newlines)
-            if prose.isEmpty {
-                trailingSegment = nil
-            } else {
-                trailingSegment = .prose(prose, parseTrailingProse(prose))
-            }
+    private func renderPart(_ part: String, isClosed: Bool) -> RenderedSegment? {
+        guard isProse else { return .code(MessageSegment.extractCode(part, isClosed: isClosed)) }
+        let prose = part.trimmingCharacters(in: .newlines)
+        return prose.isEmpty ? nil : .prose(prose, RenderedSegment.parseMarkdown(prose))
+    }
+
+    private func streamedPart(_ part: String, isClosed: Bool) -> StreamedSegment? {
+        let live = render(unsettled(part), isClosed: isClosed)
+        if isProse, settledChunks.isEmpty, live.characters.isEmpty { return nil }
+        return StreamedSegment(isCode: !isProse, settled: settledChunks, live: live)
+    }
+
+    private func unsettled(_ part: String) -> Substring {
+        part[part.utf8.index(part.startIndex, offsetBy: settledLength)...]
+    }
+
+    private func render(_ chunk: Substring, isClosed: Bool) -> AttributedString {
+        var text: String
+        if settledLength > 0 {
+            text = String(chunk)
+            while text.last?.isNewline == true { text.removeLast() }
+        } else if isProse {
+            text = chunk.trimmingCharacters(in: .newlines)
         } else {
-            trailingSegment = .code(MessageSegment.extractCode(tail, isClosed: false))
+            text = MessageSegment.extractCode(String(chunk), isClosed: isClosed)
+        }
+        return isProse ? RenderedSegment.parseMarkdown(text) : AttributedString(text)
+    }
+
+    private mutating func settleChunks() {
+        while true {
+            let open = unsettled(tail)
+            guard open.utf8.count > Self.chunkLength * 2, let end = chunkEnd(in: open) else { return }
+            settledChunks.append(render(open[..<end], isClosed: false))
+            settledLength += open[...end].utf8.count
         }
     }
 
-    private mutating func parseTrailingProse(_ prose: String) -> AttributedString {
-        if !committedProsePrefix.isEmpty, !prose.hasPrefix(committedProsePrefix) {
-            resetProseParagraphCache()
+    /// The newline to break at: the last one within `chunkLength`, or else the first one after it.
+    /// Blank lines go to the chunk below, because the ends of the first chunk and of the live text are trimmed.
+    private func chunkEnd(in open: Substring) -> String.Index? {
+        let body = open.drop { $0 == "\n" }
+        let target = body.index(body.startIndex, offsetBy: Self.chunkLength, limitedBy: body.endIndex) ?? body.endIndex
+        var search = body[..<target].lastIndex(of: "\n") ?? target
+        while let newline = body[search...].firstIndex(of: "\n"),
+            let last = body[..<newline].lastIndex(where: { $0 != "\n" })
+        {
+            let end = body.index(after: last)
+            let rest = body[body.index(after: end)...]
+            guard let next = rest.firstIndex(where: { $0 != "\n" }) else { return nil }
+            if !isProse || Self.parsesSeparately(open[..<end], rest.prefix(Self.chunkLength)) { return end }
+            search = next
         }
-
-        let startIndex = prose.utf8.index(prose.utf8.startIndex, offsetBy: committedProsePrefix.utf8.count)
-        var remaining = prose[startIndex...]
-
-        while let range = remaining.range(of: "\n\n"), range.upperBound < remaining.endIndex {
-            let paragraph = String(remaining[..<range.lowerBound])
-            committedProseAttributed.append(RenderedSegment.parseMarkdown(paragraph))
-            committedProseAttributed.append(AttributedString("\n\n"))
-            committedProsePrefix.append(contentsOf: remaining[..<range.upperBound])
-            usedParagraphCache = true
-            remaining = remaining[range.upperBound...]
-        }
-
-        if committedProsePrefix.isEmpty {
-            return RenderedSegment.parseMarkdown(prose)
-        }
-
-        var combined = committedProseAttributed
-        combined.append(RenderedSegment.parseMarkdown(String(remaining)))
-        return combined
+        return nil
     }
 
-    private mutating func resetProseParagraphCache() {
-        committedProsePrefix = ""
-        committedProseAttributed = AttributedString()
-        usedParagraphCache = false
+    /// False when a style such as **bold** spans the newline between the two, so splitting there would show its markers.
+    private static func parsesSeparately(_ head: Substring, _ rest: Substring) -> Bool {
+        let whole = RenderedSegment.parseMarkdown("\(head)\n\(rest)")
+        let first = RenderedSegment.parseMarkdown(String(head))
+        let characters = whole.characters
+        guard
+            let newline = characters.index(
+                characters.startIndex, offsetBy: first.characters.count, limitedBy: characters.endIndex),
+            newline < characters.endIndex, characters[newline] == "\n"
+        else { return false }
+        return AttributedString(whole[..<newline]) == first
+            && AttributedString(whole[characters.index(after: newline)...])
+                == RenderedSegment.parseMarkdown(String(rest))
     }
 }
 
@@ -226,6 +269,10 @@ final class TextEntry: ObservableObject, Identifiable {
     private var pending = ""
     private var timer: Timer?
     private weak var scroll: ScrollSignal?
+    private var streamedSegments: [StreamedSegment] = []
+    var displayedSegments: [StreamedSegment] {
+        isStreaming ? streamedSegments : renderedSegments.map(StreamedSegment.init)
+    }
 
     init(role: Role, text: String = "", attachments: [Attachment] = [], scroll: ScrollSignal? = nil) {
         self.role = role
@@ -251,6 +298,7 @@ final class TextEntry: ObservableObject, Identifiable {
     }
 
     func flush() {
+        guard isStreaming else { return }
         if !pending.isEmpty {
             if role == .assistant {
                 markdownCache.append(pending)
@@ -261,6 +309,7 @@ final class TextEntry: ObservableObject, Identifiable {
         if role == .assistant {
             markdownCache.finalize()
             renderedSegments = markdownCache.segments
+            streamedSegments = []
         }
         isStreaming = false
         stopTimer()
@@ -273,7 +322,7 @@ final class TextEntry: ObservableObject, Identifiable {
         let chunk = pending[..<cut]
         if role == .assistant {
             markdownCache.append(chunk)
-            renderedSegments = markdownCache.segments
+            streamedSegments = markdownCache.streamedSegments()
         }
         text += chunk
         pending.removeSubrange(..<cut)
