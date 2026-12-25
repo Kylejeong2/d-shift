@@ -239,7 +239,8 @@ private struct TranscriptView: View {
                                 .transition(.identity)
                         }
                         ForEach(TranscriptItem.group(model.entries)) { item in
-                            Group {
+                            // One container per row lets the lazy stack find rows without running their bodies.
+                            VStack(alignment: .leading, spacing: 0) {
                                 switch item {
                                 case .text(let text): TextRow(entry: text)
                                 case .tools(let calls): ToolGroup(calls: calls)
