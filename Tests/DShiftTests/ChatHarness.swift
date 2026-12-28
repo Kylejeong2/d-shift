@@ -167,14 +167,17 @@ final class ChatHarness {
 struct TimedOut: Error {}
 
 /// Polls instead of sleeping for a fixed time, so a slow machine makes a test slower rather than flaky.
+/// The limit counts polls, not seconds: a busy machine polls more slowly and so waits longer, while a broken test
+/// fails within seconds.
 @MainActor
 func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
+    var pollsLeft = 2_000
     while !condition() {
-        guard ContinuousClock.now < deadline else {
+        guard pollsLeft > 0 else {
             Issue.record("timed out waiting until \(what)")
             throw TimedOut()
         }
+        pollsLeft -= 1
         try await Task.sleep(for: .milliseconds(2))
     }
 }
