@@ -218,11 +218,19 @@ final class TextEntry: ObservableObject, Identifiable {
     let role: Role
     let attachments: [Attachment]
     @Published private(set) var text: String
-    private(set) var renderedSegments: [RenderedSegment] = []
+    /// Lazy so that reopening a long chat only parses the messages whose rows are shown.
+    private(set) lazy var renderedSegments: [RenderedSegment] = markdownCache.segments
     /// True while streamed text is still being revealed, so the view can show a caret.
     @Published private(set) var isStreaming = false
 
-    private var markdownCache = MarkdownCache()
+    private lazy var markdownCache: MarkdownCache = {
+        var cache = MarkdownCache()
+        if role == .assistant {
+            cache.append(text)
+            cache.finalize()
+        }
+        return cache
+    }()
     private var pending = ""
     private var timer: Timer?
     private weak var scroll: ScrollSignal?
@@ -232,11 +240,6 @@ final class TextEntry: ObservableObject, Identifiable {
         self.attachments = attachments
         self.text = text
         self.scroll = scroll
-        if role == .assistant, !text.isEmpty {
-            markdownCache.append(text)
-            markdownCache.finalize()
-            renderedSegments = markdownCache.segments
-        }
     }
 
     func enqueue(_ chunk: String) {
