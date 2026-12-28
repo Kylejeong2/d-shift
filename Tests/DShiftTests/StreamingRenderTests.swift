@@ -210,6 +210,102 @@ struct StreamingRenderTests {
         #expect(emptyCodeBlock.segments == RenderedSegment.render("\n```\n```\n"))
     }
 
+    private static let longList = (1...60).map {
+        "- **Item \($0)** with `code` and enough words to wrap onto another line"
+    }
+    .joined(separator: "\n")
+    private static let longCode =
+        "```swift\n" + (1...120).map { "    let value\($0) = \($0)" }.joined(separator: "\n\n") + "\n```"
+    private static let mixedReply = """
+        # Heading
+
+        \(Array(repeating: "A **bold** paragraph with a [link](https://example.com) that wraps.", count: 20)
+            .joined(separator: "\n\n\n"))
+
+        ## Steps
+
+        \(longList)
+          - nested
+
+        \(longCode)
+
+        \(makeSampleReply())
+        """
+
+    /// Puts a segment's chunks back together, one newline between them.
+    private static func joined(_ segment: StreamedSegment) -> AttributedString {
+        var chunks = segment.settled
+        if chunks.isEmpty || !segment.live.characters.isEmpty { chunks.append(segment.live) }
+        var whole = chunks.removeFirst()
+        for chunk in chunks { whole += AttributedString("\n") + chunk }
+        return whole
+    }
+
+    @Test(arguments: [StreamingRenderTests.longList, StreamingRenderTests.longCode, StreamingRenderTests.mixedReply])
+    func streamedChunksStayPutAndRejoinToTheFullReply(
+        _ reply: String
+    ) {
+        var cache = MarkdownCache()
+        var accumulated = ""
+        var previous: [StreamedSegment] = []
+        for chunk in Self.frameChunks(of: reply, frames: 200) {
+            cache.append(chunk)
+            accumulated += chunk
+            let streamed = cache.streamedSegments()
+            let full = RenderedSegment.render(accumulated).map(StreamedSegment.init)
+            #expect(streamed.map(\.isCode) == full.map(\.isCode))
+            #expect(streamed.map(Self.joined) == full.map(\.live))
+            for (before, after) in zip(previous, streamed) {
+                #expect(after.settled.starts(with: before.settled))
+            }
+            previous = streamed
+        }
+        #expect(previous.contains { !$0.settled.isEmpty })
+        #expect(previous.allSatisfy { $0.live.characters.count < MarkdownCache.chunkLength * 3 })
+    }
+
+    @Test func chunksDoNotSplitAStyleThatSpansALineBreak() {
+        let reply =
+            String(repeating: "word ", count: 100) + "**bold\nstill bold** " + String(repeating: "word ", count: 90)
+            + "\n" + String(repeating: "more ", count: 200)
+        var cache = MarkdownCache()
+        cache.append(reply)
+        let streamed = cache.streamedSegments()
+        #expect(streamed.first?.settled.count == 1)
+        #expect(streamed.map(Self.joined) == RenderedSegment.render(reply).map { StreamedSegment($0).live })
+    }
+
+    @Test(arguments: [0.8, 1.0, 1.1, 1.25, 1.5, 1.75]) @MainActor func chunkedReplyIsAsTallAsTheFinishedOne(
+        _ zoom: Double
+    ) throws {
+        let suite = "StreamingRenderTests-\(zoom)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(zoom, forKey: TextZoom.storageKey)
+        func height(_ segments: [StreamedSegment]) -> CGFloat {
+            let reply = ReplyBody(segments: segments, showsCaret: false).textSelection(.enabled).frame(width: 400)
+            return NSHostingView(rootView: reply.defaultAppStorage(defaults)).fittingSize.height
+        }
+
+        for reply in [Self.longList, Self.longCode, Self.mixedReply] {
+            var cache = MarkdownCache()
+            for chunk in Self.frameChunks(of: reply, frames: 200) {
+                cache.append(chunk)
+                _ = cache.streamedSegments()
+            }
+            let full = RenderedSegment.render(reply).map(StreamedSegment.init)
+            #expect(height(cache.streamedSegments()) == height(full))
+        }
+    }
+
+    @Test @MainActor func finishedReplyShowsOneTextPerSegment() {
+        let entry = TextEntry(role: .assistant)
+        entry.enqueue(Self.mixedReply)
+        entry.flush()
+        #expect(entry.displayedSegments == RenderedSegment.render(Self.mixedReply).map(StreamedSegment.init))
+        #expect(entry.displayedSegments.allSatisfy { $0.settled.isEmpty })
+    }
+
     @Test @MainActor func textEntryFlushMatchesFullMarkdownRender() {
         let reply = Self.makeSampleReply()
         let entry = TextEntry(role: .assistant)

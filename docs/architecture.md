@@ -50,7 +50,7 @@ Requests use `claude-opus-5-5` at `effort: low`, top-level prompt caching, and `
 
 ## Streaming smoothness
 
-`TextEntry` buffers incoming text and reveals it on a 60 Hz timer. Each frame reveals `max(1, backlog / 8)` characters, so output flows evenly and stays within roughly 130 ms of the network. Each entry is its own `ObservableObject`, so only the streaming row re-renders. A `ScrollSignal` tick keeps the transcript pinned to the bottom unless you've scrolled up.
+`TextEntry` buffers incoming text and reveals it on a 60 Hz timer. Each frame reveals `max(1, backlog / 8)` characters, so output flows evenly and stays within roughly 130 ms of the network. Each entry is its own `ObservableObject`, so only the streaming row re-renders. While a reply streams, its row shows finished chunks of about 800 characters that are never laid out again, plus a short live end; when streaming ends, each segment becomes one selectable text again. A `ScrollSignal` tick keeps the transcript pinned to the bottom unless you've scrolled up.
 
 ## Usage accounting
 
