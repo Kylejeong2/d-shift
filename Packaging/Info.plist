@@ -26,5 +26,7 @@
     <true/>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright (c) 2026 Kyle Jeong. MIT License.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>D-Shift listens while Pilot mode's microphone is on, so you can say what to do.</string>
 </dict>
 </plist>

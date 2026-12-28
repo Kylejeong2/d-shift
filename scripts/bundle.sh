@@ -64,7 +64,7 @@ rm -rf "$iconset"
 identity="${CODESIGN_IDENTITY:--}"
 timestamp="--timestamp"
 if [[ "$identity" == "-" ]]; then timestamp="--timestamp=none"; fi
-codesign --force --options runtime "$timestamp" --sign "$identity" "$app"
+codesign --force --options runtime --entitlements Packaging/DShift.entitlements "$timestamp" --sign "$identity" "$app"
 codesign --verify --strict "$app"
 
 ditto -c -k --keepParent "$app" "$zip"

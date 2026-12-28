@@ -238,6 +238,27 @@ import AppKit
         }
         RunLoop.main.run()
     }
+
+    // `DShift --pilot-fixture <state.json>` shows the window the sandbox drives and records what happens to it.
+    if let flag = arguments.firstIndex(of: "--pilot-fixture"), arguments.count > flag + 1 {
+        let stateURL = URL(fileURLWithPath: arguments[flag + 1])
+        MainActor.assumeIsolated { PilotFixture.run(stateURL: stateURL) }
+    }
+
+    // `DShift --pilot-e2e` drives that window with scripted model output, and `DShift --pilot-bench [model-id...]` with real
+    // models. Both move the pointer and type, so use a machine nobody is working on.
+    if arguments.contains("--pilot-e2e") || arguments.contains("--pilot-bench") {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        setvbuf(stdout, nil, _IOLBF, 0)
+        Task { @MainActor in
+            if let flag = arguments.firstIndex(of: "--pilot-bench") {
+                exit(await PilotBenchmark.run(modelIDs: Array(arguments[(flag + 1)...])))
+            }
+            exit(await PilotEndToEnd.run())
+        }
+        app.run()
+    }
 #endif
 
 let app = NSApplication.shared
